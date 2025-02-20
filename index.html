@@ -14,10 +14,10 @@
             padding: 20px;
         }
         .profile-pic {
-            width: 200px; /* حجم الصورة */
+            width: 200px;
             height: auto;
-            border-radius: 10px; /* جعل الزوايا دائرية */
-            border: 3px solid black; /* إضافة إطار للصورة */
+            border-radius: 10px;
+            border: 3px solid black;
         }
         .btn {
             display: inline-block;
@@ -57,11 +57,11 @@
         <a href="https://t.me/7124431342" class="btn btn-telegram">Telegram</a>
 
         <!-- زر تشغيل الأغنية -->
-        <button id="songButton" class="btn btn-song">My Song</button>
+        <button id="songButton" class="btn btn-song">Play Song</button>
 
         <!-- تضمين فيديو يوتيوب للصوت فقط -->
         <iframe id="youtubePlayer" width="0" height="0" 
-            src="https://www.youtube.com/embed/YOUTUBE_VIDEO_ID?autoplay=0" 
+            src="https://www.youtube.com/embed/lwHsGZDGVmk?enablejsapi=1" 
             frameborder="0" allow="autoplay"></iframe>
     </div>
 
@@ -72,11 +72,11 @@
 
         button.addEventListener("click", function() {
             if (!isPlaying) {
-                player.src = "https://www.youtube.com/embed/YOUTUBE_VIDEO_ID?autoplay=1";
+                player.src = "https://www.youtube.com/embed/lwHsGZDGVmk?autoplay=1";
                 button.textContent = "Pause Song";
             } else {
                 player.src = "";
-                button.textContent = "My Song";
+                button.textContent = "Play Song";
             }
             isPlaying = !isPlaying;
         });
