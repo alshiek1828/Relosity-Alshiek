@@ -1029,7 +1029,7 @@ signal.signal(signal.SIGINT, signal_handler)
 # ---------------------------
 application = None
 
-async def main():
+def main():
     global application
     
     print("🚀 Starting News Forwarder Bot...")
@@ -1094,13 +1094,14 @@ async def main():
     
     # Start the bot with error handling
     try:
-        await application.run_polling(
+        # Use synchronous run_polling for python-telegram-bot v21.3
+        print("📈 Starting polling...")
+        application.run_polling(
             poll_interval=1.0,
             timeout=30,
             read_timeout=30,
             write_timeout=30,
-            connect_timeout=30,
-            close_loop=False
+            connect_timeout=30
         )
     except Exception as e:
         print(f"⚠️  Bot polling failed: {e}")
@@ -1118,7 +1119,8 @@ if __name__ == "__main__":
             print(f"   - DB_PATH: {DB_PATH}")
             print(f"   - LOG_FILE: {LOG_FILE}")
             
-        asyncio.run(main())
+        # Run main function (synchronous for PTB v21.3)
+        main()
         
     except KeyboardInterrupt:
         push_log("INFO", "Bot stopped by user (Ctrl+C)")
