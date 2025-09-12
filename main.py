@@ -2,6 +2,10 @@
 # news_forwarder_bot_v6.py - Updated for python-telegram-bot==21.3
 # Requires: pip install python-telegram-bot==21.3 feedparser apscheduler python-dotenv requests pytz
 
+# Railway deployment optimizations
+import signal
+import sys
+
 import os
 import json
 import sqlite3
@@ -23,16 +27,29 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Cont
 from telegram.constants import ParseMode
 
 from dotenv import load_dotenv
-load_dotenv()
+
+# Load environment variables (Railway compatible)
+try:
+    load_dotenv()
+except Exception as e:
+    print(f"Warning: Could not load .env file: {e}")
+    print("Continuing with system environment variables...")
 
 # ---------------------------
-# Config (ضع القيم في .env)
+# Config (ضع القيم في .env أو متغيرات البيئة)
 # ---------------------------
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 OWNER_ID = int(os.getenv("OWNER_ID", "7124431342"))
-DB_PATH = os.getenv("DB_PATH", "news_forwarder_bot_v6.db")
-LOG_FILE = os.getenv("LOG_FILE", "news_forwarder_bot_v6.log")
+DB_PATH = os.getenv("DB_PATH", "news_forwarder_bot_v4.db")
+LOG_FILE = os.getenv("LOG_FILE", "news_forwarder_bot_v4.log")
 CHECK_INTERVAL_SECONDS = int(os.getenv("CHECK_INTERVAL_SECONDS", "300"))
+
+# Railway environment detection
+RAILWAY_ENVIRONMENT = os.getenv("RAILWAY_ENVIRONMENT") is not None
+if RAILWAY_ENVIRONMENT:
+    print("🚂 Running on Railway - Production mode")
+else:
+    print("💻 Running locally - Development mode")
 
 # Default sources (editable)
 DEFAULT_SOURCES = [
@@ -985,6 +1002,29 @@ def start_scheduler():
     push_log("INFO", f"Scheduler started - checking every {CHECK_INTERVAL_SECONDS} seconds")
 
 # ---------------------------
+# Railway Signal Handlers for Graceful Shutdown
+# ---------------------------
+shutdown_event = threading.Event()
+
+def signal_handler(signum, frame):
+    global scheduler, application
+    print(f"\n🔄 Received signal {signum}, shutting down gracefully...")
+    shutdown_event.set()
+    
+    if scheduler and scheduler.running:
+        scheduler.shutdown()
+        print("✅ Scheduler stopped")
+    
+    if application and application.running:
+        print("✅ Bot stopped")
+    
+    sys.exit(0)
+
+# Register signal handlers for Railway
+signal.signal(signal.SIGTERM, signal_handler)
+signal.signal(signal.SIGINT, signal_handler)
+
+# ---------------------------
 # Main Application
 # ---------------------------
 application = None
@@ -992,16 +1032,41 @@ application = None
 async def main():
     global application
     
+    print("🚀 Starting News Forwarder Bot...")
+    
+    # Validate bot token
     if not BOT_TOKEN:
-        print("⚠️  ERROR: BOT_TOKEN not found!")
-        print("Please set your Telegram Bot Token in the environment variables:")
-        print("1. Create a bot with @BotFather on Telegram")
-        print("2. Set BOT_TOKEN environment variable with your bot token")
-        print("3. Restart the bot")
+        print("⚠️  CRITICAL ERROR: BOT_TOKEN not found!")
+        print("\nFor Railway deployment:")
+        print("1. Go to your Railway project dashboard")
+        print("2. Click on 'Variables' tab")
+        print("3. Add BOT_TOKEN with your bot token from @BotFather")
+        print("4. Add OWNER_ID with your Telegram user ID")
+        print("5. Redeploy the service")
+        print("\nFor local testing:")
+        print("1. Create a .env file with your bot token")
+        print("2. Set BOT_TOKEN=your_bot_token_here")
         return
+    
+    # Validate token format
+    if not (':' in BOT_TOKEN and len(BOT_TOKEN) > 30):
+        print(f"⚠️  INVALID BOT_TOKEN format: {BOT_TOKEN[:10]}...")
+        print("Bot token should be in format: 1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        return
+    
+    print(f"✅ Bot token validated: {BOT_TOKEN[:10]}...{BOT_TOKEN[-10:]}")
+    print(f"✅ Owner ID: {OWNER_ID}")
+    print(f"✅ Database: {DB_PATH}")
+    print(f"✅ Check interval: {CHECK_INTERVAL_SECONDS} seconds")
 
-    # Initialize application
-    application = Application.builder().token(BOT_TOKEN).build()
+    # Initialize application with error handling
+    try:
+        application = Application.builder().token(BOT_TOKEN).build()
+        print("✅ Telegram application initialized")
+    except Exception as e:
+        print(f"⚠️  Failed to initialize Telegram application: {e}")
+        push_log("ERROR", f"Failed to initialize application: {e}")
+        return
 
     # Add handlers
     application.add_handler(CommandHandler("start", start_command))
@@ -1013,22 +1078,74 @@ async def main():
     application.add_handler(ChatMemberHandler(handle_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    # Start scheduler
-    start_scheduler()
+    # Initialize database and start scheduler
+    try:
+        init_db()
+        print("✅ Database initialized")
+        start_scheduler()
+        print("✅ Scheduler started")
+    except Exception as e:
+        print(f"⚠️  Failed to start scheduler: {e}")
+        push_log("ERROR", f"Failed to start scheduler: {e}")
+        return
 
     push_log("INFO", "🚀 Bot started successfully")
-    print("🚀 Bot started successfully")
+    print("🚀 Bot started successfully - Listening for messages...")
     
-    # Start the bot
-    await application.run_polling(allowed_updates=Update.ALL_TYPES)
+    # Start the bot with error handling
+    try:
+        await application.run_polling(
+            poll_interval=1.0,
+            timeout=30,
+            read_timeout=30,
+            write_timeout=30,
+            connect_timeout=30,
+            close_loop=False
+        )
+    except Exception as e:
+        print(f"⚠️  Bot polling failed: {e}")
+        push_log("ERROR", f"Bot polling failed: {e}")
+        raise
 
 if __name__ == "__main__":
     try:
+        # For Railway: Print startup info
+        if RAILWAY_ENVIRONMENT:
+            print("🚂 Railway Environment Detected")
+            print(f"📝 Environment variables loaded:")
+            print(f"   - BOT_TOKEN: {'✅ Set' if BOT_TOKEN else '❌ Missing'}")
+            print(f"   - OWNER_ID: {OWNER_ID}")
+            print(f"   - DB_PATH: {DB_PATH}")
+            print(f"   - LOG_FILE: {LOG_FILE}")
+            
         asyncio.run(main())
+        
     except KeyboardInterrupt:
-        push_log("INFO", "Bot stopped by user")
-        print("Bot stopped")
+        push_log("INFO", "Bot stopped by user (Ctrl+C)")
+        print("\n🛑 Bot stopped by user")
+        
     except Exception as e:
+        # Enhanced error reporting for Railway
+        import traceback
+        error_details = traceback.format_exc()
+        
         push_log("ERROR", f"Bot crashed: {e}")
-        print(f"Bot crashed: {e}")
-        raise
+        push_log("ERROR", f"Full traceback: {error_details}")
+        
+        print(f"\n💥 CRITICAL ERROR: Bot crashed!")
+        print(f"📝 Error: {e}")
+        print(f"📋 Full details:\n{error_details}")
+        
+        if RAILWAY_ENVIRONMENT:
+            print("\n🚂 Railway Debugging Tips:")
+            print("1. Check that BOT_TOKEN is set in Railway Variables")
+            print("2. Verify your bot token is valid with @BotFather")
+            print("3. Ensure OWNER_ID is your correct Telegram user ID")
+            print("4. Check Railway logs for more details")
+        
+        # Don't raise in production to prevent restart loops
+        if not RAILWAY_ENVIRONMENT:
+            raise
+        else:
+            print("🔄 Exiting gracefully to prevent restart loop...")
+            sys.exit(1)
