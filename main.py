@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# news_forwarder_bot_v4.py
+# news_forwarder_bot_v5.py - Updated for modern python-telegram-bot
 # Requires:
-# pip install python-telegram-bot==13.15 feedparser apscheduler python-dotenv requests
+# pip install python-telegram-bot feedparser apscheduler python-dotenv requests
 
 import os
 import json
@@ -10,15 +10,18 @@ import logging
 import traceback
 import base64
 import requests
+import asyncio
 from datetime import datetime, timedelta
 from hashlib import sha256
 from functools import wraps
+import threading
 
 import feedparser
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
-from telegram import Bot, Update, ParseMode, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Updater, CommandHandler, CallbackQueryHandler, CallbackContext, ChatMemberHandler, MessageHandler, Filters
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, ChatMemberHandler, MessageHandler, filters
+from telegram.constants import ParseMode
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -52,18 +55,56 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Thread-safe database lock
+db_lock = threading.Lock()
+
 def push_log(level, message):
     if level == "INFO":
         logger.info(message)
     else:
         logger.error(message)
     try:
-        cur = db.cursor()
-        cur.execute("INSERT INTO events (ts, level, message) VALUES (?, ?, ?)",
-                    (datetime.utcnow().isoformat(), level, message[:2000]))
-        db.commit()
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("INSERT INTO events (ts, level, message) VALUES (?, ?, ?)",
+                        (datetime.utcnow().isoformat(), level, message[:2000]))
+            db.commit()
     except Exception as e:
         logger.error("Failed to write event to DB: %s", e)
+
+def get_recent_logs(limit=50):
+    """Get recent log entries from database"""
+    try:
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("SELECT ts, level, message FROM events ORDER BY id DESC LIMIT ?", (limit,))
+            rows = cur.fetchall()
+        
+        logs = []
+        for ts, level, message in rows:
+            # Format timestamp for display
+            try:
+                dt = datetime.fromisoformat(ts.replace('Z', '+00:00')) if ts else datetime.now()
+                time_str = dt.strftime("%Y-%m-%d %H:%M:%S")
+            except:
+                time_str = ts or "Unknown"
+            
+            logs.append(f"[{time_str}] {level}: {message}")
+        
+        return logs
+    except Exception as e:
+        return [f"خطأ في قراءة السجلات: {e}"]
+
+def clear_logs():
+    """Clear all log entries from database"""
+    try:
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("DELETE FROM events")
+            db.commit()
+        push_log("INFO", "تم مسح جميع السجلات من قاعدة البيانات")
+    except Exception as e:
+        push_log("ERROR", f"خطأ في مسح السجلات: {e}")
 
 # ---------------------------
 # DB init
@@ -135,17 +176,19 @@ db = init_db()
 # Settings helpers
 # ---------------------------
 def set_setting(k, v):
-    cur = db.cursor()
-    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, json.dumps(v)))
-    db.commit()
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, json.dumps(v)))
+        db.commit()
 
 def get_setting(k, default=None):
-    cur = db.cursor()
-    cur.execute("SELECT value FROM settings WHERE key = ?", (k,))
-    r = cur.fetchone()
-    if not r:
-        return default
-    return json.loads(r[0])
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT value FROM settings WHERE key = ?", (k,))
+        r = cur.fetchone()
+        if not r:
+            return default
+        return json.loads(r[0])
 
 # default settings
 if get_setting("global_enabled") is None:
@@ -167,118 +210,139 @@ def hash_link(link):
 
 def link_was_sent(link):
     h = hash_link(link)
-    cur = db.cursor()
-    cur.execute("SELECT 1 FROM sent_links WHERE link_hash = ?", (h,))
-    return cur.fetchone() is not None
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT 1 FROM sent_links WHERE link_hash = ?", (h,))
+        return cur.fetchone() is not None
 
 def add_sent_link(link):
     h = hash_link(link)
-    cur = db.cursor()
-    cur.execute("INSERT OR IGNORE INTO sent_links (link_hash, url, posted_at) VALUES (?, ?, ?)",
-                (h, link, datetime.utcnow().isoformat()))
-    db.commit()
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("INSERT OR IGNORE INTO sent_links (link_hash, url, posted_at) VALUES (?, ?, ?)",
+                    (h, link, datetime.utcnow().isoformat()))
+        db.commit()
 
 def count_sent_links():
-    cur = db.cursor()
-    cur.execute("SELECT COUNT(*) FROM sent_links")
-    return cur.fetchone()[0]
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT COUNT(*) FROM sent_links")
+        return cur.fetchone()[0]
 
 # ---------------------------
 # DB actions for channels/sources/admins/bans
 # ---------------------------
 def add_channel_db(chat_id, title, added_by):
-    cur = db.cursor()
-    cur.execute("INSERT OR REPLACE INTO channels (chat_id, title, added_by, added_at) VALUES (?, ?, ?, ?)",
-                (str(chat_id), title or "", added_by, datetime.utcnow().isoformat()))
-    db.commit()
-    push_log("INFO", f"Channel added: {chat_id} by {added_by}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("INSERT OR REPLACE INTO channels (chat_id, title, added_by, added_at) VALUES (?, ?, ?, ?)",
+                    (str(chat_id), title or "", added_by, datetime.utcnow().isoformat()))
+        db.commit()
+        push_log("INFO", f"Channel added: {chat_id} by {added_by}")
 
 def remove_channel_db(chat_id):
-    cur = db.cursor()
-    cur.execute("DELETE FROM channels WHERE chat_id = ?", (str(chat_id),))
-    db.commit()
-    push_log("INFO", f"Channel removed: {chat_id}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("DELETE FROM channels WHERE chat_id = ?", (str(chat_id),))
+        db.commit()
+        push_log("INFO", f"Channel removed: {chat_id}")
 
 def list_channels_db():
-    cur = db.cursor()
-    cur.execute("SELECT chat_id, title, blocked, added_by, added_at FROM channels")
-    return cur.fetchall()
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT chat_id, title, blocked, added_by, added_at FROM channels")
+        return cur.fetchall()
 
 def add_source(url, name=None):
-    cur = db.cursor()
-    cur.execute("INSERT OR REPLACE INTO sources (url, name, enabled, added_at) VALUES (?, ?, ?, ?)",
-                (url, name or url, 1, datetime.utcnow().isoformat()))
-    db.commit()
-    push_log("INFO", f"Source added: {url}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("INSERT OR REPLACE INTO sources (url, name, enabled, added_at) VALUES (?, ?, ?, ?)",
+                    (url, name or url, 1, datetime.utcnow().isoformat()))
+        db.commit()
+        push_log("INFO", f"Source added: {url}")
 
 def remove_source(url):
-    cur = db.cursor()
-    cur.execute("DELETE FROM sources WHERE url = ?", (url,))
-    db.commit()
-    push_log("INFO", f"Source removed: {url}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("DELETE FROM sources WHERE url = ?", (url,))
+        db.commit()
+        push_log("INFO", f"Source removed: {url}")
 
 def get_enabled_sources():
-    cur = db.cursor()
-    cur.execute("SELECT url, name FROM sources WHERE enabled = 1")
-    return cur.fetchall()
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT url, name FROM sources WHERE enabled = 1")
+        return cur.fetchall()
 
 def set_source_enabled(url, enabled):
-    cur = db.cursor()
-    cur.execute("UPDATE sources SET enabled = ? WHERE url = ?", (1 if enabled else 0, url))
-    db.commit()
-    push_log("INFO", f"Source {'enabled' if enabled else 'disabled'}: {url}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("UPDATE sources SET enabled = ? WHERE url = ?", (1 if enabled else 0, url))
+        db.commit()
+        push_log("INFO", f"Source {'enabled' if enabled else 'disabled'}: {url}")
 
 def add_admin_db(user_id, username, perms=None):
     if perms is None:
         perms = ["*"]
-    cur = db.cursor()
-    cur.execute("INSERT OR REPLACE INTO admins (user_id, username, permissions, added_at) VALUES (?, ?, ?, ?)",
-                (user_id, username or "", json.dumps(perms), datetime.utcnow().isoformat()))
-    db.commit()
-    push_log("INFO", f"Admin added: {user_id} ({username}) perms={perms}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("INSERT OR REPLACE INTO admins (user_id, username, permissions, added_at) VALUES (?, ?, ?, ?)",
+                    (user_id, username or "", json.dumps(perms), datetime.utcnow().isoformat()))
+        db.commit()
+        push_log("INFO", f"Admin added: {user_id} ({username}) perms={perms}")
 
 def remove_admin_db(user_id):
-    cur = db.cursor()
-    cur.execute("DELETE FROM admins WHERE user_id = ?", (user_id,))
-    db.commit()
-    push_log("INFO", f"Admin removed: {user_id}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("DELETE FROM admins WHERE user_id = ?", (user_id,))
+        db.commit()
+        push_log("INFO", f"Admin removed: {user_id}")
 
 def list_admins_db():
-    cur = db.cursor()
-    cur.execute("SELECT user_id, username, permissions, added_at FROM admins")
-    return cur.fetchall()
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT user_id, username, permissions, added_at FROM admins")
+        return cur.fetchall()
 
 def ban_user_db(user_id, username="", reason="", expires_at=None):
-    cur = db.cursor()
-    cur.execute("INSERT OR REPLACE INTO bans (user_id, username, reason, expires_at, banned_at) VALUES (?, ?, ?, ?, ?)",
-                (user_id, username or "", reason or "", expires_at, datetime.utcnow().isoformat()))
-    db.commit()
-    push_log("INFO", f"User banned: {user_id} username={username} reason={reason} expires_at={expires_at}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("INSERT OR REPLACE INTO bans (user_id, username, reason, expires_at, banned_at) VALUES (?, ?, ?, ?, ?)",
+                    (user_id, username or "", reason or "", expires_at, datetime.utcnow().isoformat()))
+        db.commit()
+        push_log("INFO", f"User banned: {user_id} username={username} reason={reason} expires_at={expires_at}")
 
 def unban_user_db(user_id):
-    cur = db.cursor()
-    cur.execute("DELETE FROM bans WHERE user_id = ?", (user_id,))
-    db.commit()
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("DELETE FROM bans WHERE user_id = ?", (user_id,))
+        db.commit()
     push_log("INFO", f"User unbanned: {user_id}")
 
 def is_banned(user_id):
-    cur = db.cursor()
-    cur.execute("SELECT expires_at FROM bans WHERE user_id = ?", (user_id,))
-    r = cur.fetchone()
-    if not r:
-        return False
-    expires = r[0]
-    if expires is None:
-        return True
-    try:
-        expires_dt = datetime.fromisoformat(expires)
-        if datetime.utcnow() >= expires_dt:
-            # expired -> remove
-            unban_user_db(user_id)
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT expires_at FROM bans WHERE user_id = ?", (user_id,))
+        r = cur.fetchone()
+        if not r:
             return False
-        return True
-    except Exception:
-        return True
+        expires = r[0]
+        if expires is None:
+            return True
+        try:
+            expires_dt = datetime.fromisoformat(expires)
+            if datetime.utcnow() >= expires_dt:
+                # expired -> remove - need to release lock first
+                pass  # Will handle this after checking
+            else:
+                return True
+        except Exception:
+            return True
+    # Handle expired ban removal outside of lock to avoid deadlock
+    if 'expires_dt' in locals() and datetime.utcnow() >= expires_dt:
+        unban_user_db(user_id)
+        return False
+    return True
 
 # ---------------------------
 # Ensure owner exists as admin
@@ -292,14 +356,18 @@ for s in DEFAULT_SOURCES:
 # ---------------------------
 # Bot init
 # ---------------------------
-bot = Bot(token=BOT_TOKEN)
-updater = Updater(token=BOT_TOKEN, use_context=True)
-dispatcher = updater.dispatcher
+application = None
 
-def owner_notify(text):
+async def initialize_bot():
+    global application
+    application = Application.builder().token(BOT_TOKEN).build()
+    return application
+
+async def owner_notify(text):
     if get_setting("notify_owner", True):
         try:
-            bot.send_message(chat_id=OWNER_ID, text=text, parse_mode=ParseMode.HTML)
+            if application and application.bot:
+                await application.bot.send_message(chat_id=OWNER_ID, text=text, parse_mode=ParseMode.HTML)
         except Exception as e:
             push_log("ERROR", f"Owner notify failed: {e}")
 
@@ -343,25 +411,28 @@ PRESET_ROLES = {
 }
 
 def get_admin_permissions(user_id):
-    cur = db.cursor()
-    cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user_id,))
-    r = cur.fetchone()
-    if not r:
-        return []
-    try:
-        perms = json.loads(r[0])
-        if perms == ["*"]:
-            return list(PERMISSIONS_LIST.keys())
-        return perms
-    except Exception:
-        return []
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user_id,))
+        r = cur.fetchone()
+        if not r:
+            return []
+        try:
+            perms = json.loads(r[0])
+            if perms == ["*"]:
+                return list(PERMISSIONS_LIST.keys())
+            return perms
+        except Exception:
+            return []
 
 def set_admin_permissions(user_id, perms_list):
-    cur = db.cursor()
-    cur.execute("UPDATE admins SET permissions = ? WHERE user_id = ?", (json.dumps(perms_list), user_id))
-    db.commit()
-    push_log("INFO", f"Permissions set for admin {user_id}: {perms_list}")
-    owner_notify(f"صلاحيات المُستخدم {user_id} تعدَّلت: {perms_list}")
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("UPDATE admins SET permissions = ? WHERE user_id = ?", (json.dumps(perms_list), user_id))
+        db.commit()
+        push_log("INFO", f"Permissions set for admin {user_id}: {perms_list}")
+        # Don't await here since this function is not async
+        # owner_notify will be called asynchronously elsewhere if needed
 
 def add_permission_to_admin(user_id, perm):
     perms = get_admin_permissions(user_id)
@@ -395,19 +466,20 @@ def set_preset_for_admin(user_id, preset_name):
 def require_permission(permission):
     def decorator(func):
         @wraps(func)
-        def wrapper(update: Update, context: CallbackContext, *a, **kw):
+        async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *a, **kw):
             user = update.effective_user
             # owner bypass
             if user and user.id == OWNER_ID:
-                return func(update, context, *a, **kw)
+                return await func(update, context, *a, **kw)
             # check admin record
-            cur = db.cursor()
-            cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user.id,))
-            r = cur.fetchone()
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user.id,))
+                r = cur.fetchone()
             if not r:
                 try:
                     if update.effective_message:
-                        update.effective_message.reply_text("ما عندك صلاحية لتنفيذ هذا الإجراء.")
+                        await update.effective_message.reply_text("ما عندك صلاحية لتنفيذ هذا الإجراء.")
                 except:
                     pass
                 return
@@ -416,10 +488,10 @@ def require_permission(permission):
             except:
                 perms = []
             if "*" in perms or permission in perms:
-                return func(update, context, *a, **kw)
+                return await func(update, context, *a, **kw)
             try:
                 if update.effective_message:
-                    update.effective_message.reply_text("محجوز: ما عندك صلاحية كافية لتنفيذ هذا الإجراء.")
+                    await update.effective_message.reply_text("محجوز: ما عندك صلاحية كافية لتنفيذ هذا الإجراء.")
             except:
                 pass
             push_log("INFO", f"Unauthorized attempt by {user.id} to run {permission}")
@@ -462,107 +534,219 @@ def build_admins_panel_buttons():
 # Handlers: admin panel & callbacks
 # ---------------------------
 def restricted(func):
-    def wrapper(update: Update, context: CallbackContext):
+    @wraps(func)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user = update.effective_user
         if is_banned(user.id):
-            update.message.reply_text("ممنوع من استخدام البوت (محظور).")
+            await update.message.reply_text("ممنوع من استخدام البوت (محظور).")
             return
         if user.id == OWNER_ID:
-            return func(update, context)
-        cur = db.cursor()
-        cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user.id,))
-        r = cur.fetchone()
+            return await func(update, context)
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user.id,))
+            r = cur.fetchone()
         if not r:
-            update.message.reply_text("ما عندك صلاحية لذلك.")
+            await update.message.reply_text("ما عندك صلاحية لذلك.")
             return
-        return func(update, context)
+        return await func(update, context)
     return wrapper
 
 @restricted
-def cmd_adminpanel(update: Update, context: CallbackContext):
-    update.message.reply_text("لوحة التحكم - اختر قسم:", reply_markup=build_main_panel())
+async def cmd_adminpanel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("لوحة التحكم - اختر قسم:", reply_markup=build_main_panel())
 
-def admin_panel_callback_adm_view(update: Update, context: CallbackContext):
+# New command for regular users to activate bot in their groups/channels
+async def cmd_activate_news(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Allow regular users to activate bot for news in their channels/groups"""
+    user = update.effective_user
+    chat = update.effective_chat
+    
+    # Check if user is banned
+    if is_banned(user.id):
+        await update.message.reply_text("ممنوع من استخدام البوت (محظور).")
+        return
+    
+    # Only work in groups/channels, not private chats
+    if chat.type == 'private':
+        await update.message.reply_text(
+            "يجب استخدام هذا الأمر في المجموعات أو القنوات فقط.\n"
+            "أضف البوت إلى مجموعتك أو قناتك واكتب /تفعيل هناك."
+        )
+        return
+    
+    try:
+        # Check if user is admin in the chat  
+        if not application or not application.bot:
+            await update.message.reply_text("خطأ في إعداد البوت.")
+            return
+        member = await application.bot.get_chat_member(chat.id, user.id)
+        if member.status not in ['administrator', 'creator']:
+            await update.message.reply_text(
+                "يجب أن تكون مدير في هذه المجموعة/القناة لتتمكن من تفعيل البوت."
+            )
+            return
+        
+        # Add channel to database
+        add_channel_db(chat.id, chat.title, user.id)
+        
+        await update.message.reply_text(
+            f"✅ تم تفعيل البوت بنجاح!\n\n"
+            f"📢 سيتم نشر الأخبار في: {chat.title or 'هذه المجموعة/القناة'}\n"
+            f"🔧 تمت الإضافة بواسطة: {user.full_name}\n\n"
+            f"ستبدأ الأخبار بالوصول خلال دقائق قليلة."
+        )
+        
+        # Notify owner about new channel activation
+        if get_setting("notify_owner", True):
+            try:
+                await owner_notify(
+                    f"🆕 <b>تفعيل بوت جديد</b>\n\n"
+                    f"📢 القناة/المجموعة: {chat.title or 'غير معروف'}\n"
+                    f"🆔 المعرف: <code>{chat.id}</code>\n"
+                    f"👤 بواسطة: {user.full_name} (<code>{user.id}</code>)"
+                )
+            except:
+                pass
+                
+    except Exception as e:
+        push_log("ERROR", f"Error in cmd_activate_news: {e}")
+        await update.message.reply_text(
+            "حدث خطأ أثناء محاولة تفعيل البوت. تأكد من أن البوت لديه الصلاحيات المطلوبة."
+        )
+
+async def admin_panel_callback_adm_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data
     if not data.startswith("adm_view:"):
         return False
+    
     uid = int(data.split(":",1)[1])
-    cur = db.cursor()
-    cur.execute("SELECT user_id, username, permissions, added_at FROM admins WHERE user_id = ?", (uid,))
-    r = cur.fetchone()
+    
+    # SUPER ADMIN PROTECTION: Prevent modifying super admin permissions
+    current_user = update.effective_user
+    if uid == OWNER_ID and current_user.id != OWNER_ID:
+        await query.answer("⛔ لا يمكنك تعديل صلاحيات المالك الأساسي!", show_alert=True)
+        return True
+    
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT user_id, username, permissions, added_at FROM admins WHERE user_id = ?", (uid,))
+        r = cur.fetchone()
+    
     if not r:
-        query.answer("الأدمن غير موجود")
+        await query.answer("الأدمن غير موجود")
         return True
     try:
         perms = json.loads(r[2])
     except:
         perms = []
+    
     kb = []
+    # Show protection notice for super admin
+    if uid == OWNER_ID:
+        kb.append([InlineKeyboardButton("🔒 المالك الأساسي (محمي)", callback_data="noop")])
+    
     for perm_key, perm_desc in PERMISSIONS_LIST.items():
         state = "✅" if (perm_key in perms or perms==["*"]) else "❌"
-        kb.append([InlineKeyboardButton(f"{state} {perm_desc}", callback_data=f"adm_perm_toggle:{uid}:{perm_key}")])
-    preset_row = []
-    for p in PRESET_ROLES.keys():
-        preset_row.append(InlineKeyboardButton(p, callback_data=f"adm_preset:{uid}:{p}"))
-    kb.append(preset_row)
-    kb.append([InlineKeyboardButton("سحب كل الصلاحيات (revoke all)", callback_data=f"adm_revoke_all:{uid}")])
+        # Disable permission editing for super admin
+        if uid == OWNER_ID:
+            kb.append([InlineKeyboardButton(f"🔒 {state} {perm_desc}", callback_data="noop")])
+        else:
+            kb.append([InlineKeyboardButton(f"{state} {perm_desc}", callback_data=f"adm_perm_toggle:{uid}:{perm_key}")])
+    
+    if uid != OWNER_ID:  # Don't show preset options for super admin
+        preset_row = []
+        for p in PRESET_ROLES.keys():
+            preset_row.append(InlineKeyboardButton(p, callback_data=f"adm_preset:{uid}:{p}"))
+        kb.append(preset_row)
+        kb.append([InlineKeyboardButton("سحب كل الصلاحيات (revoke all)", callback_data=f"adm_revoke_all:{uid}")])
+    
     kb.append([InlineKeyboardButton("عودة", callback_data="panel:admins")])
-    query.edit_message_text(f"صلاحيات الأدمن {uid}:", reply_markup=InlineKeyboardMarkup(kb))
-    query.answer()
+    
+    title = f"صلاحيات الأدمن {uid}:"
+    if uid == OWNER_ID:
+        title += "\n🔒 محمي من التعديل"
+    
+    await query.edit_message_text(title, reply_markup=InlineKeyboardMarkup(kb))
+    await query.answer()
     return True
 
-def admin_permissions_callback(update: Update, context: CallbackContext):
+async def admin_permissions_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data or ""
+    current_user = update.effective_user
+    
     try:
         if data.startswith("adm_perm_toggle:"):
             _, uid_str, perm_key = data.split(":",2)
             uid = int(uid_str)
+            
+            # SUPER ADMIN PROTECTION
+            if uid == OWNER_ID:
+                await query.answer("⛔ لا يمكن تعديل صلاحيات المالك الأساسي!", show_alert=True)
+                return
+            
             perms = get_admin_permissions(uid)
             if perm_key in perms:
                 ok, msg = remove_permission_from_admin(uid, perm_key)
             else:
                 ok, msg = add_permission_to_admin(uid, perm_key)
-            query.answer(msg)
-            admin_panel_callback_adm_view(update, context)
+            await query.answer(msg)
+            await admin_panel_callback_adm_view(update, context)
             return
+            
         if data.startswith("adm_preset:"):
             _, uid_str, preset = data.split(":",2)
             uid = int(uid_str)
+            
+            # SUPER ADMIN PROTECTION
+            if uid == OWNER_ID:
+                await query.answer("⛔ لا يمكن تعديل صلاحيات المالك الأساسي!", show_alert=True)
+                return
+            
             ok, msg = set_preset_for_admin(uid, preset)
-            query.answer(msg)
-            admin_panel_callback_adm_view(update, context)
+            await query.answer(msg)
+            await admin_panel_callback_adm_view(update, context)
             return
+            
         if data.startswith("adm_revoke_all:"):
             uid = int(data.split(":",1)[1])
+            
+            # SUPER ADMIN PROTECTION
+            if uid == OWNER_ID:
+                await query.answer("⛔ لا يمكن سحب صلاحيات المالك الأساسي!", show_alert=True)
+                return
+            
             set_admin_permissions(uid, [])
-            query.answer("تمت سحب كل الصلاحيات")
-            admin_panel_callback_adm_view(update, context)
+            await query.answer("تمت سحب كل الصلاحيات")
+            await admin_panel_callback_adm_view(update, context)
             return
+            
     except Exception as e:
         push_log("ERROR", f"admin_permissions_callback error: {traceback.format_exc()}")
-        query.answer("خطأ داخلي في تعديل الصلاحيات")
+        await query.answer("خطأ داخلي في تعديل الصلاحيات")
 
-def panel_callback(update: Update, context: CallbackContext):
+async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data or ""
     user = query.from_user
     try:
         if data == "panel:close":
-            query.edit_message_text("تم الإغلاق.")
-            query.answer()
+            await query.edit_message_text("تم الإغلاق.")
+            await query.answer()
             return
 
         if data == "panel:main":
-            query.edit_message_text("لوحة التحكم - اختر قسم:", reply_markup=build_main_panel())
-            query.answer()
+            await query.edit_message_text("لوحة التحكم - اختر قسم:", reply_markup=build_main_panel())
+            await query.answer()
             return
 
         if data == "panel:sources":
-            cur = db.cursor()
-            cur.execute("SELECT url, name, enabled FROM sources")
-            rows = cur.fetchall()
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("SELECT url, name, enabled FROM sources")
+                rows = cur.fetchall()
             kb = []
             for url, name, enabled in rows:
                 label = f"{'✅' if enabled else '❌'} {name}"
@@ -571,37 +755,44 @@ def panel_callback(update: Update, context: CallbackContext):
             kb.append([InlineKeyboardButton("إضافة مصدر جديد", callback_data="src_add")])
             kb.append([InlineKeyboardButton("تعطيل/تفعيل الكل", callback_data="src_toggle_all")])
             kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
-            query.edit_message_text("المصادر:", reply_markup=InlineKeyboardMarkup(kb))
-            query.answer()
+            await query.edit_message_text("المصادر:", reply_markup=InlineKeyboardMarkup(kb))
+            await query.answer()
             return
 
         if data.startswith("src_toggle:"):
             url = decode_id(data.split(":",1)[1])
-            cur = db.cursor()
-            cur.execute("SELECT enabled FROM sources WHERE url = ?", (url,))
-            r = cur.fetchone()
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("SELECT enabled FROM sources WHERE url = ?", (url,))
+                r = cur.fetchone()
             if r:
                 set_source_enabled(url, not bool(r[0]))
-                query.answer("تم التبديل")
+                await query.answer("تم التبديل")
             else:
-                query.answer("المصدر غير موجود")
-            panel_callback(update, context)
+                await query.answer("المصدر غير موجود")
+            # Refresh sources panel instead of recursive call
+            context.drop_callback_data(query)
+            updated_query = update.copy()
+            updated_query.callback_query.data = "panel:sources"
+            await panel_callback(updated_query, context)
             return
 
         if data == "src_toggle_all":
-            cur = db.cursor()
-            cur.execute("SELECT url, enabled FROM sources")
-            rows = cur.fetchall()
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("SELECT url, enabled FROM sources")
+                rows = cur.fetchall()
             any_enabled = any(r[1]==1 for r in rows)
             for r in rows:
                 set_source_enabled(r[0], not any_enabled)
-            query.answer("تم تبديل حالة كل المصادر")
-            panel_callback(update, context)
-            return
+            await query.answer("تم تبديل حالة كل المصادر")
+            # Refresh sources panel
+            data = "panel:sources"  # Change data to refresh sources panel
+            # Continue to sources panel code below
 
         if data == "src_add":
-            query.answer()
-            query.edit_message_text("أرسل الرابط واسم المصدر مفصول بمسافة (مثال):\nhttps://site/rss.xml اسم الموقع")
+            await query.answer()
+            await query.edit_message_text("أرسل الرابط واسم المصدر مفصول بمسافة (مثال):\nhttps://site/rss.xml اسم الموقع")
             context.user_data['awaiting_add_source'] = True
             return
 
@@ -619,64 +810,126 @@ def panel_callback(update: Update, context: CallbackContext):
             kb.append([InlineKeyboardButton("➕ إضافة قناة/جروب", callback_data="ch_add")])
             kb.append([InlineKeyboardButton("حظر كل القنوات مؤقتاً", callback_data="ch_block_all")])
             kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
-            query.edit_message_text("قنوات مضافة:", reply_markup=InlineKeyboardMarkup(kb))
-            query.answer()
+            await query.edit_message_text("قنوات مضافة:", reply_markup=InlineKeyboardMarkup(kb))
+            await query.answer()
             return
 
         if data.startswith("ch_block:") or data.startswith("ch_unblock:"):
             enc = data.split(":",1)[1]
             chat_id = decode_id(enc)
-            cur = db.cursor()
-            if data.startswith("ch_block:"):
-                cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
-                push_log("INFO", f"Channel blocked via panel: {chat_id}")
-            else:
-                cur.execute("UPDATE channels SET blocked = 0 WHERE chat_id = ?", (chat_id,))
-                push_log("INFO", f"Channel unblocked via panel: {chat_id}")
-            db.commit()
-            panel_callback(update, context)
-            query.answer("تم")
-            return
+            with db_lock:
+                cur = db.cursor()
+                if data.startswith("ch_block:"):
+                    cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
+                    push_log("INFO", f"Channel blocked via panel: {chat_id}")
+                else:
+                    cur.execute("UPDATE channels SET blocked = 0 WHERE chat_id = ?", (chat_id,))
+                    push_log("INFO", f"Channel unblocked via panel: {chat_id}")
+                db.commit()
+            await query.answer("تم")
+            # Refresh channels panel
+            data = "panel:channels"
 
         if data.startswith("ch_remove:"):
             chat_id = decode_id(data.split(":",1)[1])
             remove_channel_db(chat_id)
-            query.answer("تم الحذف")
-            panel_callback(update, context)
-            return
+            await query.answer("تم الحذف")
+            # Refresh channels panel
+            data = "panel:channels"
 
         if data == "ch_add":
-            query.answer()
-            query.edit_message_text("📝 أرسل معرف القناة أو اسم المستخدم:\n\n📌 أمثلة:\n• -1001234567890\n• @channelusername\n\n⚠️ تأكد من إضافة البوت للقناة كأدمن أولاً!")
+            await query.answer()
+            await query.edit_message_text("📝 أرسل معرف القناة أو اسم المستخدم:\n\n📌 أمثلة:\n• -1001234567890\n• @channelusername\n\n⚠️ تأكد من إضافة البوت للقناة كأدمن أولاً!")
             context.user_data['awaiting_add_channel'] = True
             return
 
         if data == "ch_block_all":
-            cur = db.cursor()
-            cur.execute("UPDATE channels SET blocked = 1")
-            db.commit()
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("UPDATE channels SET blocked = 1")
+                db.commit()
             push_log("INFO", "All channels blocked via panel")
-            query.answer("تم حظر جميع القنوات مؤقتاً")
-            panel_callback(update, context)
-            return
+            await query.answer("تم حظر جميع القنوات مؤقتاً")
+            # Refresh channels panel
+            data = "panel:channels"
 
         if data == "panel:admins":
             kb_markup = build_admins_panel_buttons()
-            query.edit_message_text("الأدمنز:", reply_markup=kb_markup)
-            query.answer()
+            await query.edit_message_text("الأدمنز:", reply_markup=kb_markup)
+            await query.answer()
             return
 
+        if data == "panel:logs":
+            kb = [
+                [InlineKeyboardButton("📋 عرض آخر السجلات", callback_data="logs_recent")],
+                [InlineKeyboardButton("📤 تصدير السجلات", callback_data="logs_export")],
+                [InlineKeyboardButton("🗑️ مسح السجلات", callback_data="logs_clear")],
+                [InlineKeyboardButton("عودة", callback_data="panel:main")]
+            ]
+            await query.edit_message_text("📜 إدارة السجلات:", reply_markup=InlineKeyboardMarkup(kb))
+            await query.answer()
+            return
+
+        if data == "logs_recent":
+            # Show last 20 log entries
+            logs = get_recent_logs(20)
+            if logs:
+                text = "📋 آخر 20 سجل:\n\n" + "\n".join(logs)
+                if len(text) > 4000:
+                    text = text[:4000] + "..."
+            else:
+                text = "📋 لا توجد سجلات حالياً"
+            
+            kb = [[InlineKeyboardButton("عودة", callback_data="panel:logs")]]
+            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb))
+            await query.answer()
+            return
+
+        if data == "logs_export":
+            await query.answer("📤 جاري تصدير السجلات...")
+            # Export logs to file
+            logs = get_recent_logs(1000)  # Get more logs for export
+            if logs:
+                log_text = "\n".join(logs)
+                
+                # Send as file if too large, otherwise as message
+                if len(log_text) > 4000:
+                    try:
+                        import io
+                        log_file = io.BytesIO(log_text.encode('utf-8'))
+                        log_file.name = f"bot_logs_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+                        if query.message:
+                            await context.bot.send_document(chat_id=query.message.chat_id, document=log_file, caption="📄 سجلات البوت")
+                        else:
+                            await query.edit_message_text("❌ خطأ في تصدير السجلات")
+                            return
+                    except Exception as e:
+                        await query.edit_message_text(f"❌ خطأ في تصدير السجلات: {e}")
+                        return
+                else:
+                    await query.edit_message_text(f"📄 السجلات:\n\n{log_text}")
+                    return
+            else:
+                await query.edit_message_text("📄 لا توجد سجلات للتصدير")
+                return
+
+        if data == "logs_clear":
+            clear_logs()
+            await query.answer("🗑️ تم مسح السجلات")
+            # Refresh logs panel
+            data = "panel:logs"
+
         if data == "adm_add":
-            query.answer()
-            query.edit_message_text("أرسل user_id واسم المستخدم (اختياري) مفصول بمسافة:\nمثال: 123456789 username")
+            await query.answer()
+            await query.edit_message_text("أرسل user_id واسم المستخدم (اختياري) مفصول بمسافة:\nمثال: 123456789 username")
             context.user_data['awaiting_add_admin'] = True
             return
 
         if data.startswith("adm_remove:"):
             uid = int(data.split(":",1)[1])
             remove_admin_db(uid)
-            query.answer("تمت إزالة الأدمن")
-            panel_callback(update, context)
+            await query.answer("تمت إزالة الأدمن")
+            await panel_callback(update, context)
             return
 
         if data == "panel:settings":
@@ -773,9 +1026,10 @@ def panel_callback(update: Update, context: CallbackContext):
             return
 
         if data == "show_bans":
-            cur = db.cursor()
-            cur.execute("SELECT user_id, username, reason, expires_at, banned_at FROM bans")
-            rows = cur.fetchall()
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("SELECT user_id, username, reason, expires_at, banned_at FROM bans")
+                rows = cur.fetchall()
             if not rows:
                 query.edit_message_text("لا يوجد محظورين.")
                 query.answer()
@@ -794,9 +1048,10 @@ def panel_callback(update: Update, context: CallbackContext):
             return
 
         if data == "export_logs":
-            cur = db.cursor()
-            cur.execute("SELECT ts, level, message FROM events ORDER BY id DESC LIMIT 200")
-            rows = cur.fetchall()
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("SELECT ts, level, message FROM events ORDER BY id DESC LIMIT 200")
+                rows = cur.fetchall()
             if not rows:
                 query.answer("لا سجلات")
                 return
@@ -804,12 +1059,12 @@ def panel_callback(update: Update, context: CallbackContext):
             for r in rows[::-1]:
                 msg += f"{r[0]} | {r[1]} | {r[2][:400]}\n"
             if len(msg) < 4000:
-                bot.send_message(chat_id=user.id, text=msg)
+                await application.bot.send_message(chat_id=user.id, text=msg)
             else:
                 fname = f"logs_export_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}.txt"
                 with open(fname, "w", encoding="utf-8") as f:
                     f.write(msg)
-                bot.send_document(chat_id=user.id, document=open(fname, "rb"))
+                await application.bot.send_document(chat_id=user.id, document=open(fname, "rb"))
                 try:
                     os.remove(fname)
                 except:
@@ -817,23 +1072,25 @@ def panel_callback(update: Update, context: CallbackContext):
             query.answer("تم إرسال السجلات لك بالخاص")
             return
 
-        query.answer()
+        # Handle any unprocessed callbacks
+        await query.answer()
     except Exception as e:
         push_log("ERROR", f"panel_callback error: {traceback.format_exc()}")
-        query.answer("حدث خطأ داخلي.")
+        try:
+            await query.answer("حدث خطأ داخلي.")
+        except:
+            pass  # Ignore if query already answered
 
 # Register callbacks specific to admin perms before the generic panel handler
-dispatcher.add_handler(CallbackQueryHandler(admin_permissions_callback, pattern=r'^(adm_perm_toggle:|adm_preset:|adm_revoke_all:)'))
-dispatcher.add_handler(CallbackQueryHandler(admin_panel_callback_adm_view, pattern=r'^adm_view:'))
-dispatcher.add_handler(CallbackQueryHandler(panel_callback))
+# Handlers are now registered in setup_handlers function
 
 # ---------------------------
 # Message handlers for awaited flows
 # ---------------------------
-def text_message_handler(update: Update, context: CallbackContext):
+async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if is_banned(user.id):
-        update.message.reply_text("ممنوع من استخدام البوت (محظور).")
+        await update.message.reply_text("ممنوع من استخدام البوت (محظور).")
         return
 
     if context.user_data.get('awaiting_add_source'):
@@ -842,23 +1099,23 @@ def text_message_handler(update: Update, context: CallbackContext):
         url = parts[0]
         name = parts[1] if len(parts) > 1 else url
         add_source(url, name)
-        update.message.reply_text(f"تمت إضافة المصدر: {name}\n{url}")
+        await update.message.reply_text(f"تمت إضافة المصدر: {name}\n{url}")
         context.user_data['awaiting_add_source'] = False
         return
 
     if context.user_data.get('awaiting_add_channel'):
         text = update.message.text.strip()
         try:
-            chat = bot.get_chat(text)
+            chat = await context.bot.get_chat(text)
             add_channel_db(chat.id, chat.title or chat.username or "", user.id)
-            update.message.reply_text(f"تمت إضافة القناة/جروب: {chat.id} - {chat.title or chat.username}")
-            owner_notify(f"Channel added by {user.id} ({user.username}) -> {chat.id}")
+            await update.message.reply_text(f"تمت إضافة القناة/جروب: {chat.id} - {chat.title or chat.username}")
+            await owner_notify(f"Channel added by {user.id} ({user.username}) -> {chat.id}")
         except Exception as e:
             error_msg = str(e)
             if "Chat not found" in error_msg or "chat not found" in error_msg.lower():
-                update.message.reply_text("❌ القناة غير موجودة أو البوت غير مضاف إليها.\n\nتأكد من:\n• معرف القناة صحيح\n• البوت مضاف للقناة كأدمن\n• القناة عامة أو البوت له صلاحية الوصول")
+                await update.message.reply_text("❌ القناة غير موجودة أو البوت غير مضاف إليها.\n\nتأكد من:\n• معرف القناة صحيح\n• البوت مضاف للقناة كأدمن\n• القناة عامة أو البوت له صلاحية الوصول")
             else:
-                update.message.reply_text(f"خطأ بجلب القناة: {error_msg}")
+                await update.message.reply_text(f"خطأ بجلب القناة: {error_msg}")
         context.user_data['awaiting_add_channel'] = False
         return
 
@@ -869,9 +1126,9 @@ def text_message_handler(update: Update, context: CallbackContext):
             uid = int(parts[0])
             uname = parts[1] if len(parts) > 1 else ""
             add_admin_db(uid, uname, ["*"])
-            update.message.reply_text(f"تمت إضافة أدمن: {uid}")
+            await update.message.reply_text(f"تمت إضافة أدمن: {uid}")
         except Exception as e:
-            update.message.reply_text(f"خطأ: تأكد من user_id صحيح. {e}")
+            await update.message.reply_text(f"خطأ: تأكد من user_id صحيح. {e}")
         context.user_data['awaiting_add_admin'] = False
         return
 
@@ -884,12 +1141,12 @@ def text_message_handler(update: Update, context: CallbackContext):
                 until = (datetime.utcnow() + timedelta(hours=hrs)).isoformat()
                 mm = {"on": True, "reason": reason, "until": until}
                 set_setting("maintenance_mode", mm)
-                update.message.reply_text(f"تم تفعيل وضع الصيانة حتى {until} UTC مع السبب: {reason}")
-                owner_notify(f"Maintenance ON by {user.id}: {reason} until {until}")
+                await update.message.reply_text(f"تم تفعيل وضع الصيانة حتى {until} UTC مع السبب: {reason}")
+                await owner_notify(f"Maintenance ON by {user.id}: {reason} until {until}")
             except Exception as e:
-                update.message.reply_text("خطأ بالمدة. استخدم ساعات رقمية مثل: 2 أو 0.5")
+                await update.message.reply_text("خطأ بالمدة. استخدم ساعات رقمية مثل: 2 أو 0.5")
         else:
-            update.message.reply_text("اكتب: سبب الصيانة | عدد_الساعات  (مثال: تحديثات | 2)")
+            await update.message.reply_text("اكتب: سبب الصيانة | عدد_الساعات  (مثال: تحديثات | 2)")
         context.user_data['awaiting_set_maintenance'] = False
         return
 
@@ -904,10 +1161,10 @@ def text_message_handler(update: Update, context: CallbackContext):
             if mins > 0:
                 expires = (datetime.utcnow() + timedelta(minutes=mins)).isoformat()
             ban_user_db(uid, "", reason, expires)
-            update.message.reply_text(f"تم حظر {uid} مدة {mins} دقيقة سبب: {reason}")
-            owner_notify(f"User {uid} banned by {user.id} minutes={mins} reason={reason}")
+            await update.message.reply_text(f"تم حظر {uid} مدة {mins} دقيقة سبب: {reason}")
+            await owner_notify(f"User {uid} banned by {user.id} minutes={mins} reason={reason}")
         except Exception as e:
-            update.message.reply_text(f"خطأ بصيغة الحظر: {e}")
+            await update.message.reply_text(f"خطأ بصيغة الحظر: {e}")
         context.user_data['awaiting_ban_by_id'] = False
         return
 
@@ -919,7 +1176,7 @@ def text_message_handler(update: Update, context: CallbackContext):
             mins = int(parts[1]) if len(parts) > 1 else 0
             reason = parts[2] if len(parts) > 2 else ""
             try:
-                user_obj = bot.get_chat("@" + uname)
+                user_obj = await context.bot.get_chat("@" + uname)
                 uid = user_obj.id
             except Exception:
                 uid = None
@@ -928,14 +1185,14 @@ def text_message_handler(update: Update, context: CallbackContext):
                 expires = (datetime.utcnow() + timedelta(minutes=mins)).isoformat()
             if uid:
                 ban_user_db(uid, uname, reason, expires)
-                update.message.reply_text(f"تم حظر @{uname} ({uid}) مدة {mins} دقيقة سبب: {reason}")
-                owner_notify(f"User @{uname} ({uid}) banned by {user.id} minutes={mins} reason={reason}")
+                await update.message.reply_text(f"تم حظر @{uname} ({uid}) مدة {mins} دقيقة سبب: {reason}")
+                await owner_notify(f"User @{uname} ({uid}) banned by {user.id} minutes={mins} reason={reason}")
             else:
                 ban_user_db(0, uname, reason, expires)
-                update.message.reply_text(f"تمت إضافة @{uname} للقائمة (لم نتحصل على ID). سينظر النظام عندما يحاول المستخدم التفاعل.")
-                owner_notify(f"User @{uname} (no id resolved) banned record by {user.id} minutes={mins} reason={reason}")
+                await update.message.reply_text(f"تمت إضافة @{uname} للقائمة (لم نتحصل على ID). سينظر النظام عندما يحاول المستخدم التفاعل.")
+                await owner_notify(f"User @{uname} (no id resolved) banned record by {user.id} minutes={mins} reason={reason}")
         except Exception as e:
-            update.message.reply_text(f"خطأ: {e}")
+            await update.message.reply_text(f"خطأ: {e}")
         context.user_data['awaiting_ban_by_username'] = False
         return
 
@@ -944,25 +1201,26 @@ def text_message_handler(update: Update, context: CallbackContext):
         try:
             days = int(text)
             cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
-            cur = db.cursor()
-            cur.execute("DELETE FROM sent_links WHERE posted_at < ?", (cutoff,))
-            deleted = cur.rowcount
-            db.commit()
-            update.message.reply_text(f"تم حذف روابط أقدم من {days} يوم. المحذوف: {deleted}")
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("DELETE FROM sent_links WHERE posted_at < ?", (cutoff,))
+                deleted = cur.rowcount
+                db.commit()
+            await update.message.reply_text(f"تم حذف روابط أقدم من {days} يوم. المحذوف: {deleted}")
             push_log("INFO", f"Cleaned sent_links older than {days} days. deleted={deleted}")
         except Exception as e:
-            update.message.reply_text(f"خطأ: {e}")
+            await update.message.reply_text(f"خطأ: {e}")
         context.user_data['awaiting_clean_links'] = False
         return
 
-    update.message.reply_text("استعمل /adminpanel للوصول للوحة التحكم.")
+    await update.message.reply_text("استعمل /adminpanel للوصول للوحة التحكم.")
 
-dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, text_message_handler))
+# Message handler is now registered in setup_handlers function
 
 # --------------------------------
 # my_chat_member to auto-add channel, detect admin promotion
 # --------------------------------
-def my_chat_member(update: Update, context: CallbackContext):
+async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         chat = update.my_chat_member.chat
         new_status = update.my_chat_member.new_chat_member
@@ -971,16 +1229,16 @@ def my_chat_member(update: Update, context: CallbackContext):
         if get_setting("auto_add_channels", True):
             add_channel_db(chat.id, chat.title or chat.username or "", by_user.id)
             if get_setting("notify_owner", True):
-                owner_notify(f"تمت إضافة البوت لقناة/جروب: {chat.id} ({chat.title or chat.username}) by {by_user.id}")
+                await owner_notify(f"تمت إضافة البوت لقناة/جروب: {chat.id} ({chat.title or chat.username}) by {by_user.id}")
     except Exception as e:
         push_log("ERROR", f"my_chat_member error: {traceback.format_exc()}")
 
-dispatcher.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
+# ChatMemberHandler is now registered in setup_handlers function
 
 # ---------------------------
 # Fetch & forward logic
 # ---------------------------
-def fetch_and_forward_once():
+async def fetch_and_forward_once():
     try:
         mm = get_setting("maintenance_mode", {"on": False, "reason": "", "until": None})
         if mm.get("on"):
@@ -993,7 +1251,7 @@ def fetch_and_forward_once():
                         mm = {"on": False, "reason": "", "until": None}
                         set_setting("maintenance_mode", mm)
                         push_log("INFO", "Maintenance expired -> turned off automatically")
-                        owner_notify("Maintenance mode auto-disabled (expired).")
+                        await owner_notify("Maintenance mode auto-disabled (expired).")
                     else:
                         push_log("INFO", "Maintenance active -> skipping fetch")
                         return
@@ -1046,16 +1304,16 @@ def fetch_and_forward_once():
                                         r.raise_for_status()
                                         ctype = r.headers.get("Content-Type", "")
                                         if "image" in ctype:
-                                            bot.send_photo(chat_id=chat_id, photo=r.content, caption=message, parse_mode=ParseMode.HTML)
+                                            await application.bot.send_photo(chat_id=chat_id, photo=r.content, caption=message, parse_mode=ParseMode.HTML)
                                         else:
-                                            bot.send_document(chat_id=chat_id, document=r.content, filename=murl.split("/")[-1], caption=message, parse_mode=ParseMode.HTML)
+                                            await application.bot.send_document(chat_id=chat_id, document=r.content, filename=murl.split("/")[-1], caption=message, parse_mode=ParseMode.HTML)
                                         sent_any = True
                                     except Exception as e:
                                         push_log("ERROR", f"Media send failed {murl} -> {chat_id}: {e}")
                                 if not sent_any:
-                                    bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.HTML)
+                                    await application.bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.HTML)
                             else:
-                                bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.HTML)
+                                await application.bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.HTML)
                             push_log("INFO", f"Posted new item from {name} to {chat_id}: {title}")
                         except Exception as e:
                             push_log("ERROR", f"Failed to post to {chat_id}: {e}")
@@ -1065,21 +1323,22 @@ def fetch_and_forward_once():
     except Exception as e:
         push_log("ERROR", f"fetch outer error: {traceback.format_exc()}")
         if get_setting("notify_owner", True):
-            owner_notify(f"<b>fetch error</b>\n<pre>{traceback.format_exc()[:1000]}</pre>")
+            await owner_notify(f"<b>fetch error</b>\n<pre>{traceback.format_exc()[:1000]}</pre>")
 
 # ---------------------------
 # Periodic job: expire temp bans, housekeeping
 # ---------------------------
-def expire_checks():
+async def expire_checks():
     try:
-        cur = db.cursor()
-        cur.execute("SELECT user_id, expires_at FROM bans WHERE expires_at IS NOT NULL")
-        rows = cur.fetchall()
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("SELECT user_id, expires_at FROM bans WHERE expires_at IS NOT NULL")
+            rows = cur.fetchall()
         for uid, expires in rows:
             try:
                 if expires and datetime.fromisoformat(expires) <= datetime.utcnow():
                     unban_user_db(uid)
-                    owner_notify(f"تم رفع الحظر المؤقت عن: {uid} (انتهى الوقت)")
+                    await owner_notify(f"تم رفع الحظر المؤقت عن: {uid} (انتهى الوقت)")
             except Exception as e:
                 push_log("ERROR", f"Expire check error for {uid}: {e}")
     except Exception as e:
@@ -1089,84 +1348,227 @@ def expire_checks():
 # Admin commands for permissions (grant/revoke/set_perms)
 # ---------------------------
 @require_permission("grant_perm")
-def cmd_grant(update: Update, context: CallbackContext):
-    if len(context.args) < 2:
-        update.message.reply_text("استخدام: /grant <user_id> <perm1,perm2,...>")
+async def cmd_grant(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args or len(context.args) < 2:
+        await update.message.reply_text("استخدام: /grant <user_id> <perm1,perm2,...>")
         return
     try:
         uid = int(context.args[0])
+        
+        # SUPER ADMIN PROTECTION
+        if uid == OWNER_ID:
+            await update.message.reply_text("⛔ لا يمكن تعديل صلاحيات المالك الأساسي!")
+            return
+        
         perms = ",".join(context.args[1:]).split(",")
         for p in perms:
             p = p.strip()
             if p:
                 add_permission_to_admin(uid, p)
-        update.message.reply_text("تم منح الصلاحيات.")
+        await update.message.reply_text("تم منح الصلاحيات.")
     except Exception as e:
-        update.message.reply_text(f"خطأ: {e}")
+        await update.message.reply_text(f"خطأ: {e}")
 
 @require_permission("revoke_perm")
-def cmd_revoke(update: Update, context: CallbackContext):
-    if len(context.args) < 2:
-        update.message.reply_text("استخدام: /revoke <user_id> <perm1,perm2,...>")
+async def cmd_revoke(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args or len(context.args) < 2:
+        await update.message.reply_text("استخدام: /revoke <user_id> <perm1,perm2,...>")
         return
     try:
         uid = int(context.args[0])
+        
+        # SUPER ADMIN PROTECTION
+        if uid == OWNER_ID:
+            await update.message.reply_text("⛔ لا يمكن سحب صلاحيات المالك الأساسي!")
+            return
+        
         perms = ",".join(context.args[1:]).split(",")
         for p in perms:
             p = p.strip()
             if p:
                 remove_permission_from_admin(uid, p)
-        update.message.reply_text("تم سحب الصلاحيات.")
+        await update.message.reply_text("تم سحب الصلاحيات.")
     except Exception as e:
-        update.message.reply_text(f"خطأ: {e}")
+        await update.message.reply_text(f"خطأ: {e}")
 
 @require_permission("add_admin")
-def cmd_set_perms(update: Update, context: CallbackContext):
-    if len(context.args) < 2:
-        update.message.reply_text("استخدام: /set_perms <user_id> <perm1,perm2,...> (اكتب * للصلاحيات الكاملة)")
+async def cmd_set_perms(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args or len(context.args) < 2:
+        await update.message.reply_text("استخدام: /set_perms <user_id> <perm1,perm2,...> (اكتب * للصلاحيات الكاملة)")
         return
     try:
         uid = int(context.args[0])
+        
+        # SUPER ADMIN PROTECTION
+        if uid == OWNER_ID:
+            await update.message.reply_text("⛔ لا يمكن تعديل صلاحيات المالك الأساسي!")
+            return
+        
         raw = " ".join(context.args[1:])
         perms = [p.strip() for p in raw.split(",") if p.strip()]
         if "*" in perms:
             perms = ["*"]
         set_admin_permissions(uid, perms)
-        update.message.reply_text(f"تم تعيين صلاحيات للمستخدم {uid}: {perms}")
+        await update.message.reply_text(f"تم تعيين صلاحيات للمستخدم {uid}: {perms}")
     except Exception as e:
-        update.message.reply_text(f"خطأ: {e}")
+        await update.message.reply_text(f"خطأ: {e}")
 
-dispatcher.add_handler(CommandHandler("grant", cmd_grant))
-dispatcher.add_handler(CommandHandler("revoke", cmd_revoke))
-dispatcher.add_handler(CommandHandler("set_perms", cmd_set_perms))
+# Commands will be added to application later
 
 # ---------------------------
-# Register basic commands & start
+# Simple command handlers
 # ---------------------------
-dispatcher.add_handler(CommandHandler("adminpanel", cmd_adminpanel))
-dispatcher.add_handler(CommandHandler("start", lambda u,c: u.message.reply_text("مرحبا! استخدم /adminpanel لإدارة.")))
-dispatcher.add_handler(CommandHandler("status", lambda u,c: u.message.reply_text(
-    f"Channels: {len(list_channels_db())} | Enabled sources: {len(get_enabled_sources())} | Sent links: {count_sent_links()}")))
-dispatcher.add_handler(CommandHandler("help", lambda u,c: u.message.reply_text("Use /adminpanel")))
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "👋 مرحبا بك في بوت الأخبار!\n\n"
+        "🔧 للمدراء: استخدم /adminpanel\n"
+        "📢 لتفعيل البوت في قناتك: استخدم /تفعيل"
+    )
 
-# scheduler
-scheduler = BackgroundScheduler(timezone=pytz.UTC)
-scheduler.add_job(fetch_and_forward_once, 'interval', seconds=CHECK_INTERVAL_SECONDS, next_run_time=datetime.utcnow())
-scheduler.add_job(expire_checks, 'interval', seconds=60, next_run_time=datetime.utcnow())
-scheduler.start()
+async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    channels_count = len(list_channels_db())
+    sources_count = len(get_enabled_sources())
+    sent_count = count_sent_links()
+    await update.message.reply_text(
+        f"📊 حالة البوت:\n\n"
+        f"📢 القنوات: {channels_count}\n"
+        f"📰 المصادر الفعالة: {sources_count}\n"
+        f"📈 الأخبار المنشورة: {sent_count}"
+    )
 
-push_log("INFO", "Bot v4 started")
-owner_notify("🚀 <b>News Forwarder Bot v4 started</b>")
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    is_admin = user.id == OWNER_ID or get_admin_permissions(user.id) != []
+    
+    help_text = "🆘 مساعدة بوت الأخبار:\n\n"
+    
+    if is_admin:
+        help_text += "🔧 <b>أوامر الإدارة:</b>\n"
+        help_text += "• /adminpanel - لوحة التحكم الرئيسية\n"
+        help_text += "• /status - حالة البوت\n\n"
+    
+    help_text += "📢 <b>للمستخدمين:</b>\n"
+    help_text += "• /تفعيل - تفعيل البوت في قناتك أو مجموعتك"
+    
+    await update.message.reply_text(help_text, parse_mode=ParseMode.HTML)
 
 # ---------------------------
-# Start polling
+# Initialize and run bot
+# ---------------------------
+async def setup_handlers(app):
+    """Setup all command and callback handlers"""
+    # Command handlers
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("adminpanel", cmd_adminpanel))
+    app.add_handler(CommandHandler("تفعيل", cmd_activate_news))  # Arabic activation command
+    app.add_handler(CommandHandler("activate", cmd_activate_news))  # English alias
+    app.add_handler(CommandHandler("status", cmd_status))
+    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("grant", cmd_grant))
+    app.add_handler(CommandHandler("revoke", cmd_revoke))
+    app.add_handler(CommandHandler("set_perms", cmd_set_perms))
+    
+    # Callback query handlers - handle admin permissions first (more specific patterns)
+    app.add_handler(CallbackQueryHandler(admin_permissions_callback, pattern=r"^adm_perm_toggle:"))
+    app.add_handler(CallbackQueryHandler(admin_permissions_callback, pattern=r"^adm_preset:"))
+    app.add_handler(CallbackQueryHandler(admin_permissions_callback, pattern=r"^adm_revoke_all:"))
+    app.add_handler(CallbackQueryHandler(admin_panel_callback_adm_view, pattern=r"^adm_view:"))
+    app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:"))
+    app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^src_"))
+    app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^ch_"))
+    app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^adm_add"))
+    app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^noop"))
+    
+    # Message handler for text input
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler))
+    
+    # Chat member handler for auto-adding channels
+    app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
+    
+async def setup_scheduler():
+    """Setup background scheduler for news fetching"""
+    # Note: BackgroundScheduler can't handle async functions directly
+    # We'll use a wrapper to run async functions in the scheduler
+    def run_async_fetch():
+        try:
+            import asyncio
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(fetch_and_forward_once())
+            loop.close()
+        except Exception as e:
+            push_log("ERROR", f"Scheduler fetch error: {e}")
+    
+    def run_async_expire():
+        try:
+            import asyncio
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(expire_checks())
+            loop.close()
+        except Exception as e:
+            push_log("ERROR", f"Scheduler expire error: {e}")
+    
+    scheduler = BackgroundScheduler(timezone=pytz.UTC)
+    scheduler.add_job(run_async_fetch, 'interval', seconds=CHECK_INTERVAL_SECONDS, next_run_time=datetime.utcnow())
+    scheduler.add_job(run_async_expire, 'interval', seconds=60, next_run_time=datetime.utcnow())
+    scheduler.start()
+    return scheduler
+
+async def main():
+    """Main function to run the bot"""
+    try:
+        # Initialize bot and application
+        global application
+        application = await initialize_bot()
+        
+        # Setup handlers
+        await setup_handlers(application)
+        
+        # Setup scheduler
+        scheduler = await setup_scheduler()
+        
+        # Log startup
+        push_log("INFO", "Bot v5 started")
+        try:
+            await owner_notify("🚀 <b>News Forwarder Bot v5 started</b>")
+        except:
+            pass
+        
+        # Start polling
+        await application.run_polling(allowed_updates=Update.ALL_TYPES)
+        
+    except Exception as e:
+        push_log("ERROR", f"Bot startup error: {traceback.format_exc()}")
+        print(f"Bot startup error: {e}")
+        raise
+
+# ---------------------------
+# Entry point
 # ---------------------------
 if __name__ == "__main__":
+    # Check for BOT_TOKEN
+    if BOT_TOKEN == "PUT_YOUR_TOKEN_HERE" or not BOT_TOKEN:
+        print("\n⚠️  ERROR: BOT_TOKEN not found!")
+        print("Please set your Telegram Bot Token in the environment variables:")
+        print("1. Create a bot with @BotFather on Telegram")
+        print("2. Set BOT_TOKEN environment variable with your bot token")
+        print("3. Restart the bot\n")
+        exit(1)
+    
     try:
-        updater.start_polling()
-        updater.idle()
+        print("🤖 Starting Telegram News Bot...")
+        asyncio.run(main())
     except KeyboardInterrupt:
         push_log("INFO", "Stopped by KeyboardInterrupt")
+        print("Bot stopped by user")
     except Exception as e:
         push_log("ERROR", f"Bot crashed: {traceback.format_exc()}")
-        owner_notify(f"<b>Bot crashed</b>\n<pre>{traceback.format_exc()[:1500]}</pre>")
+        print(f"Bot crashed: {e}")
+        print(traceback.format_exc())
+        try:
+            # Try to notify owner if possible
+            if application:
+                asyncio.run(owner_notify(f"<b>Bot crashed</b>\n<pre>{traceback.format_exc()[:1500]}</pre>"))
+        except:
+            pass
