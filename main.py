@@ -190,6 +190,79 @@ def init_db():
 db = init_db()
 
 # ---------------------------
+# Helper functions (moved up to be used early)
+# ---------------------------
+# Global mapping for callback data to avoid size limits
+callback_id_mapping = {}
+next_callback_id = 1
+
+def encode_id(s: str) -> str:
+    """Create short hash-based ID for callback data (max 12 chars)"""
+    global next_callback_id, callback_id_mapping
+    
+    # Check if we already have a mapping for this string
+    for callback_id, original_str in callback_id_mapping.items():
+        if original_str == s:
+            return callback_id
+    
+    # Create new short ID using hash + counter for uniqueness
+    short_hash = str(abs(hash(s)) % 10000000)[:6]  # 6 digits max
+    callback_id = f"{short_hash}_{next_callback_id % 1000}"  # Total max 10 chars
+    next_callback_id += 1
+    
+    callback_id_mapping[callback_id] = s
+    return callback_id
+
+def decode_id(callback_id: str) -> str:
+    """Decode short callback ID back to original string"""
+    return callback_id_mapping.get(callback_id, callback_id)
+
+def html_escape(text: str) -> str:
+    """Escape HTML special characters for safe display"""
+    if not text:
+        return ""
+    return text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+# ---------------------------
+# Panel rendering helpers
+# ---------------------------
+def render_sources_panel():
+    """Render sources panel with current data"""
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("SELECT url, name, enabled FROM sources")
+        rows = cur.fetchall()
+    
+    kb = []
+    for url, name, enabled in rows:
+        label = f"{'✅' if enabled else '❌'} {html_escape(name)}"
+        cb = "src_toggle:" + encode_id(url)
+        kb.append([InlineKeyboardButton(label, callback_data=cb)])
+    
+    kb.append([InlineKeyboardButton("إضافة مصدر جديد", callback_data="src_add")])
+    kb.append([InlineKeyboardButton("تعطيل/تفعيل الكل", callback_data="src_toggle_all")])
+    kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
+    return InlineKeyboardMarkup(kb)
+
+def render_channels_panel():
+    """Render channels panel with current data"""
+    rows = list_channels_db()
+    kb = []
+    for chat_id, title, blocked, added_by, added_at in rows:
+        label = f"{chat_id} | {'🔒' if blocked else '🔓'} {html_escape(title or '')}"
+        enc = encode_id(str(chat_id))
+        kb.append([InlineKeyboardButton(label, callback_data="noop")])
+        kb.append([
+            InlineKeyboardButton("حظر/إلغاء", callback_data=("ch_block:" + enc if not blocked else "ch_unblock:" + enc)),
+            InlineKeyboardButton("حذف", callback_data="ch_remove:" + enc)
+        ])
+    
+    kb.append([InlineKeyboardButton("➕ إضافة قناة/جروب", callback_data="ch_add")])
+    kb.append([InlineKeyboardButton("حظر كل القنوات مؤقتاً", callback_data="ch_block_all")])
+    kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
+    return InlineKeyboardMarkup(kb)
+
+# ---------------------------
 # DB helpers
 # ---------------------------
 def list_channels_db():
@@ -282,18 +355,7 @@ def set_source_enabled(url, enabled):
         cur.execute("UPDATE sources SET enabled = ? WHERE url = ?", (1 if enabled else 0, url))
         db.commit()
 
-def article_sent(url, title):
-    content = f"{url}|{title}"
-    h = sha256(content.encode()).hexdigest()
-    with db_lock:
-        cur = db.cursor()
-        cur.execute("SELECT 1 FROM sent_articles WHERE hash = ?", (h,))
-        if cur.fetchone():
-            return True
-        cur.execute("INSERT INTO sent_articles (hash, url, title, sent_at) VALUES (?, ?, ?, ?)",
-                   (h, url, title, datetime.now().isoformat()))
-        db.commit()
-        return False
+# article_sent function removed - logic moved inline to check before sending and mark after successful delivery
 
 # ---------------------------
 # Decorators
@@ -330,52 +392,118 @@ def not_banned(func):
 async def check_rss_feeds():
     """Check all enabled RSS feeds for new articles"""
     if not get_setting("global_enabled", True):
+        push_log("INFO", "RSS checking disabled globally")
         return
     
-    with db_lock:
-        cur = db.cursor()
-        cur.execute("SELECT url, name FROM sources WHERE enabled = 1")
-        sources = cur.fetchall()
+    try:
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("SELECT url, name FROM sources WHERE enabled = 1")
+            sources = cur.fetchall()
+            
+            cur.execute("SELECT chat_id FROM channels WHERE blocked = 0")
+            channels = [row[0] for row in cur.fetchall()]
         
-        cur.execute("SELECT chat_id FROM channels WHERE blocked = 0")
-        channels = [row[0] for row in cur.fetchall()]
-    
-    if not sources or not channels:
-        return
-    
-    for url, name in sources:
-        try:
-            push_log("INFO", f"Checking RSS: {name}")
-            response = requests.get(url, timeout=10)
-            response.raise_for_status()
+        if not sources:
+            push_log("INFO", "No enabled sources found")
+            return
             
-            feed = feedparser.parse(response.content)
-            
-            for entry in feed.entries[:5]:  # Check last 5 entries
-                title = entry.get('title', 'No title')
-                link = entry.get('link', '')
+        if not channels:
+            push_log("INFO", "No active channels found")
+            return
+        
+        push_log("INFO", f"Checking {len(sources)} sources for {len(channels)} channels")
+        
+        for url, name in sources:
+            try:
+                push_log("INFO", f"📡 Checking RSS: {name}")
                 
-                if not article_sent(link, title):
-                    # Send to all channels
-                    message_text = f"📰 *{name}*\n\n*{title}*\n\n{link}"
+                # Add headers to avoid bot detection
+                headers = {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                }
+                response = requests.get(url, timeout=15, headers=headers)
+                response.raise_for_status()
+                
+                feed = feedparser.parse(response.content)
+                
+                if not feed.entries:
+                    push_log("WARN", f"No entries found in feed: {name}")
+                    continue
+                
+                new_articles_count = 0
+                for entry in feed.entries[:5]:  # Check last 5 entries
+                    title = entry.get('title', 'عنوان غير محدد')
+                    link = entry.get('link', '')
                     
-                    for chat_id in channels:
-                        try:
-                            if application and application.bot:
-                                await application.bot.send_message(
-                                    chat_id=chat_id,
-                                    text=message_text,
-                                    parse_mode=ParseMode.MARKDOWN,
-                                    disable_web_page_preview=False
-                                )
-                            await asyncio.sleep(1)  # Rate limiting
-                        except Exception as e:
-                            push_log("ERROR", f"Failed to send to {chat_id}: {e}")
+                    if link:
+                        # Check if article was already sent BEFORE attempting delivery
+                        content = f"{link}|{title}"
+                        h = sha256(content.encode()).hexdigest()
+                        
+                        with db_lock:
+                            cur = db.cursor()
+                            cur.execute("SELECT 1 FROM sent_articles WHERE hash = ?", (h,))
+                            already_sent = cur.fetchone() is not None
+                        
+                        if not already_sent:
+                            # Clean title from HTML tags
+                            import re
+                            clean_title = re.sub('<.*?>', '', title)
+                            
+                            # Send to all channels
+                            message_text = f"📰 <b>{html_escape(name)}</b>\n\n<b>{html_escape(clean_title)}</b>\n\n{link}"
+                            
+                            sent_success = 0
+                            for chat_id in channels:
+                                try:
+                                    if application and application.bot:
+                                        await application.bot.send_message(
+                                            chat_id=chat_id,
+                                            text=message_text,
+                                            parse_mode=ParseMode.HTML,
+                                            disable_web_page_preview=False
+                                        )
+                                        sent_success += 1
+                                    await asyncio.sleep(1)  # Rate limiting
+                                except Exception as e:
+                                    error_msg = str(e).lower()
+                                    if "chat not found" in error_msg or "forbidden" in error_msg:
+                                        # Channel no longer accessible, mark as blocked
+                                        with db_lock:
+                                            cur = db.cursor()
+                                            cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
+                                            db.commit()
+                                        push_log("WARN", f"Channel {chat_id} blocked due to access error")
+                                    else:
+                                        push_log("ERROR", f"Failed to send to {chat_id}: {e}")
+                            
+                            # Only mark as sent AFTER successful delivery to at least one channel
+                            if sent_success > 0:
+                                with db_lock:
+                                    cur = db.cursor()
+                                    cur.execute("INSERT INTO sent_articles (hash, url, title, sent_at) VALUES (?, ?, ?, ?)",
+                                               (h, link, title, datetime.now().isoformat()))
+                                    db.commit()
+                                push_log("INFO", f"✅ Sent article to {sent_success} channels: {clean_title[:50]}...")
+                                new_articles_count += 1
+                
+                if new_articles_count > 0:
+                    push_log("INFO", f"📰 {name}: {new_articles_count} new articles sent")
+                else:
+                    push_log("INFO", f"📰 {name}: No new articles")
                     
-                    push_log("INFO", f"Sent article: {title}")
-                    
-        except Exception as e:
-            push_log("ERROR", f"Error checking {name}: {e}")
+            except requests.exceptions.Timeout:
+                push_log("ERROR", f"⏰ Timeout checking {name}")
+            except requests.exceptions.ConnectionError:
+                push_log("ERROR", f"🌐 Connection error checking {name}")
+            except Exception as e:
+                push_log("ERROR", f"❌ Error checking {name}: {e}")
+                
+    except Exception as e:
+        push_log("ERROR", f"❌ Fatal error in RSS checker: {e}")
+        import traceback
+        push_log("ERROR", f"Traceback: {traceback.format_exc()}")
 
 # ---------------------------
 # Bot Commands
@@ -467,6 +595,11 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     try:
+        # Handle noop callback to prevent endless spinners
+        if data == "noop":
+            await query.answer()
+            return
+        
         if data == "panel:close":
             await query.edit_message_text("تم الإغلاق.")
             await query.answer()
@@ -478,19 +611,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if data == "panel:sources":
-            with db_lock:
-                cur = db.cursor()
-                cur.execute("SELECT url, name, enabled FROM sources")
-                rows = cur.fetchall()
-            kb = []
-            for url, name, enabled in rows:
-                label = f"{'✅' if enabled else '❌'} {name}"
-                cb = "src_toggle:" + encode_id(url)
-                kb.append([InlineKeyboardButton(label, callback_data=cb)])
-            kb.append([InlineKeyboardButton("إضافة مصدر جديد", callback_data="src_add")])
-            kb.append([InlineKeyboardButton("تعطيل/تفعيل الكل", callback_data="src_toggle_all")])
-            kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
-            await query.edit_message_text("المصادر:", reply_markup=InlineKeyboardMarkup(kb))
+            await query.edit_message_text("المصادر:", reply_markup=render_sources_panel())
             await query.answer()
             return
 
@@ -503,10 +624,11 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if r:
                 set_source_enabled(url, not bool(r[0]))
                 await query.answer("تم التبديل")
+                # Refresh sources panel using helper function
+                await query.edit_message_text("المصادر:", reply_markup=render_sources_panel())
             else:
-                await query.answer("المصدر غير موجود")
-            # Refresh sources panel
-            data = "panel:sources"
+                await query.answer("المصدر غير موجود", show_alert=True)
+            return
 
         if data == "src_toggle_all":
             with db_lock:
@@ -517,8 +639,10 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             for r in rows:
                 set_source_enabled(r[0], not any_enabled)
             await query.answer("تم تبديل حالة كل المصادر")
-            # Refresh sources panel
-            data = "panel:sources"
+            
+            # Refresh sources panel using helper function
+            await query.edit_message_text("المصادر:", reply_markup=render_sources_panel())
+            return
 
         if data == "src_add":
             await query.answer()
@@ -527,20 +651,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if data == "panel:channels":
-            rows = list_channels_db()
-            kb = []
-            for chat_id, title, blocked, added_by, added_at in rows:
-                label = f"{chat_id} | {'🔒' if blocked else '🔓'} {title or ''}"
-                enc = encode_id(str(chat_id))
-                kb.append([InlineKeyboardButton(label, callback_data="noop")])
-                kb.append([
-                    InlineKeyboardButton("حظر/إلغاء", callback_data=("ch_block:" + enc if not blocked else "ch_unblock:" + enc)),
-                    InlineKeyboardButton("حذف", callback_data="ch_remove:" + enc)
-                ])
-            kb.append([InlineKeyboardButton("➕ إضافة قناة/جروب", callback_data="ch_add")])
-            kb.append([InlineKeyboardButton("حظر كل القنوات مؤقتاً", callback_data="ch_block_all")])
-            kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
-            await query.edit_message_text("قنوات مضافة:", reply_markup=InlineKeyboardMarkup(kb))
+            await query.edit_message_text("قنوات مضافة:", reply_markup=render_channels_panel())
             await query.answer()
             return
 
@@ -557,15 +668,17 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     push_log("INFO", f"Channel unblocked via panel: {chat_id}")
                 db.commit()
             await query.answer("تم")
-            # Refresh channels panel
-            data = "panel:channels"
+            # Refresh channels panel using helper function
+            await query.edit_message_text("قنوات مضافة:", reply_markup=render_channels_panel())
+            return
 
         if data.startswith("ch_remove:"):
             chat_id = decode_id(data.split(":",1)[1])
             remove_channel_db(chat_id)
             await query.answer("تم الحذف")
-            # Refresh channels panel
-            data = "panel:channels"
+            # Refresh channels panel using helper function
+            await query.edit_message_text("قنوات مضافة:", reply_markup=render_channels_panel())
+            return
 
         if data == "ch_add":
             await query.answer()
@@ -580,8 +693,9 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 db.commit()
             push_log("INFO", "All channels blocked via panel")
             await query.answer("تم حظر جميع القنوات مؤقتاً")
-            # Refresh channels panel
-            data = "panel:channels"
+            # Refresh channels panel using helper function
+            await query.edit_message_text("قنوات مضافة:", reply_markup=render_channels_panel())
+            return
 
         if data == "panel:admins":
             kb_markup = build_admins_panel_buttons()
@@ -822,12 +936,56 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = update.message.text.strip()
         
         try:
+            # Clean the input - remove @ if present for usernames
+            channel_input = text.replace('@', '') if text.startswith('@') else text
+            
             # Try to get chat info
-            chat = await context.bot.get_chat(text)
+            chat = await context.bot.get_chat(channel_input)
+            
+            # Check if bot is admin in the channel
+            try:
+                bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+                if bot_member.status not in ['administrator', 'creator']:
+                    await update.message.reply_text(
+                        f"⚠️ تحذير: البوت ليس أدمن في القناة {chat.title or chat.id}\n"
+                        f"تم إضافة القناة لكن قد لا يتمكن من إرسال الرسائل.\n"
+                        f"يرجى إضافة البوت كأدمن مع صلاحية إرسال الرسائل."
+                    )
+            except Exception:
+                # Ignore admin check errors, proceed with adding
+                pass
+            
             add_channel_db(chat.id, chat.title or f"Chat {chat.id}", user_id)
-            await update.message.reply_text(f"✅ تم إضافة القناة: {chat.title}")
+            await update.message.reply_text(
+                f"✅ تم إضافة القناة بنجاح!\n"
+                f"📢 الاسم: {chat.title or 'غير محدد'}\n"
+                f"🆔 المعرف: {chat.id}\n"
+                f"📝 النوع: {chat.type}"
+            )
+            
         except Exception as e:
-            await update.message.reply_text(f"❌ خطأ في إضافة القناة: {e}")
+            error_msg = str(e).lower()
+            if "chat not found" in error_msg:
+                await update.message.reply_text(
+                    f"❌ لم يتم العثور على القناة!\n\n"
+                    f"💡 تأكد من:\n"
+                    f"• المعرف صحيح (مثال: -1001234567890)\n"
+                    f"• اسم المستخدم صحيح (مثال: @channelusername)\n"
+                    f"• القناة موجودة وعامة أو البوت عضو فيها\n"
+                    f"• إضافة البوت للقناة أولاً كأدمن\n\n"
+                    f"🔍 المُدخل: {text}"
+                )
+            elif "forbidden" in error_msg:
+                await update.message.reply_text(
+                    f"❌ لا يمكن الوصول للقناة!\n\n"
+                    f"السبب: القناة خاصة أو البوت محظور منها\n"
+                    f"الحل: تأكد من إضافة البوت للقناة كأدمن أولاً"
+                )
+            else:
+                await update.message.reply_text(
+                    f"❌ خطأ في إضافة القناة: {e}\n\n"
+                    f"💡 تأكد من إضافة البوت للقناة كأدمن مع صلاحيات الإرسال"
+                )
         
         context.user_data.pop('awaiting_add_channel', None)
         return
@@ -898,32 +1056,79 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # Chat member handler (for auto-add feature)
 # ---------------------------
 async def handle_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle bot being added/removed from chats for auto-activation"""
     if not update.my_chat_member or not update.effective_chat:
         return
     
     chat = update.effective_chat
     my_chat_member = update.my_chat_member
+    old_member = my_chat_member.old_chat_member
     new_member = my_chat_member.new_chat_member
     
     if not new_member or not new_member.user:
         return
     
-    # Check if bot was added to a group/channel
-    if new_member.status in ["member", "administrator"] and get_setting("auto_add_channels", True):
-        if chat.type in ["group", "supergroup", "channel"]:
-            chat_title = chat.title or f"Chat {chat.id}"
-            add_channel_db(chat.id, chat_title, my_chat_member.from_user.id if my_chat_member.from_user else 0)
+    try:
+        # Check if bot was added to a group/channel
+        if (new_member.status in ["member", "administrator"] and 
+            old_member.status in ["left", "kicked"] and 
+            get_setting("auto_add_channels", True)):
             
-            await owner_notify(f"🆕 تم إضافة البوت تلقائياً للقناة:\n"
-                              f"📢 {chat_title}\n"
-                              f"🆔 {chat.id}")
-    
-    elif new_member.status in ["left", "kicked"]:
-        # Bot was removed
-        remove_channel_db(chat.id)
-        await owner_notify(f"❌ تم إزالة البوت من القناة:\n"
-                          f"📢 {chat.title or 'Unknown'}\n"
-                          f"🆔 {chat.id}")
+            if chat.type in ["group", "supergroup", "channel"]:
+                chat_title = chat.title or f"Chat {chat.id}"
+                added_by_user_id = my_chat_member.from_user.id if my_chat_member.from_user else 0
+                
+                # Add channel to database
+                add_channel_db(chat.id, chat_title, added_by_user_id)
+                
+                # Send welcome message to the chat
+                welcome_msg = (
+                    f"👋 مرحباً! أنا بوت الأخبار التلقائي\n\n"
+                    f"✅ تم تفعيل البوت في: {chat_title}\n"
+                    f"📰 سأرسل الأخبار من المصادر العربية الموثوقة تلقائياً\n\n"
+                    f"🔧 للتحكم في البوت، اتصل بالأدمن أو استخدم الأوامر المتاحة"
+                )
+                
+                try:
+                    if application and application.bot:
+                        await application.bot.send_message(
+                            chat_id=chat.id,
+                            text=welcome_msg,
+                            parse_mode=ParseMode.HTML
+                        )
+                except Exception as e:
+                    # If can't send message, still log the addition
+                    push_log("WARN", f"Could not send welcome message to {chat.id}: {e}")
+                
+                # Notify owner
+                await owner_notify(
+                    f"🆕 <b>تم إضافة البوت تلقائياً!</b>\n\n"
+                    f"📢 <b>القناة:</b> {chat_title}\n"
+                    f"🆔 <b>المعرف:</b> <code>{chat.id}</code>\n"
+                    f"📝 <b>النوع:</b> {chat.type}\n"
+                    f"👤 <b>أضافه:</b> {my_chat_member.from_user.full_name if my_chat_member.from_user else 'غير معروف'}"
+                )
+                
+                push_log("INFO", f"✅ Bot auto-added to {chat_title} ({chat.id})")
+        
+        elif new_member.status in ["left", "kicked"]:
+            # Bot was removed
+            chat_title = chat.title or f"Chat {chat.id}"
+            remove_channel_db(chat.id)
+            
+            await owner_notify(
+                f"❌ <b>تم إزالة البوت من القناة</b>\n\n"
+                f"📢 <b>القناة:</b> {chat_title}\n"
+                f"🆔 <b>المعرف:</b> <code>{chat.id}</code>\n"
+                f"👤 <b>أزاله:</b> {my_chat_member.from_user.full_name if my_chat_member.from_user else 'غير معروف'}"
+            )
+            
+            push_log("INFO", f"❌ Bot removed from {chat_title} ({chat.id})")
+            
+    except Exception as e:
+        push_log("ERROR", f"Error in chat member handler: {e}")
+        import traceback
+        push_log("ERROR", f"Traceback: {traceback.format_exc()}")
 
 # ---------------------------
 # Helper functions
@@ -938,11 +1143,6 @@ async def owner_notify(text):
 
 # Inline admin panel (main)
 # ---------------------------
-def encode_id(s: str) -> str:
-    return base64.urlsafe_b64encode(s.encode()).decode()
-
-def decode_id(s: str) -> str:
-    return base64.urlsafe_b64decode(s.encode()).decode()
 
 def build_main_panel():
     kb = [
