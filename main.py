@@ -1072,7 +1072,10 @@ def main():
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("admin", admin_command))
     application.add_handler(CommandHandler("activate", activate_command))
-    application.add_handler(CommandHandler("تفعيل", تفعيل_command))
+    # NOTE: python-telegram-bot CommandHandler does not accept non-ASCII command names.
+    # Instead of registering CommandHandler("تفعيل", ...), we register a MessageHandler
+    # that listens for either the plain Arabic word "تفعيل" or the slash-command "/تفعيل".
+    application.add_handler(MessageHandler(filters.Regex(r'^(?:/تفعيل|تفعيل)$'), تفعيل_command))
     
     application.add_handler(CallbackQueryHandler(panel_callback))
     application.add_handler(ChatMemberHandler(handle_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
