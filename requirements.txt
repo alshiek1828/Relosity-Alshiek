@@ -1,6 +1,6 @@
-python-telegram-bot==13.15
-feedparser
-APScheduler
-python-dotenv
-requests
-pytz
+python-telegram-bot==20.7
+feedparser==6.0.11
+APScheduler==3.10.4
+python-dotenv==1.0.1
+requests==2.31.0
+pytz==2024.1
