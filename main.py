@@ -616,7 +616,7 @@ def panel_callback(update: Update, context: CallbackContext):
                     InlineKeyboardButton("حظر/إلغاء", callback_data=("ch_block:" + enc if not blocked else "ch_unblock:" + enc)),
                     InlineKeyboardButton("حذف", callback_data="ch_remove:" + enc)
                 ])
-            kb.append([InlineKeyboardButton("إضافة قناة/جروب يدوي", callback_data="ch_add")])
+            kb.append([InlineKeyboardButton("➕ إضافة قناة/جروب", callback_data="ch_add")])
             kb.append([InlineKeyboardButton("حظر كل القنوات مؤقتاً", callback_data="ch_block_all")])
             kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
             query.edit_message_text("قنوات مضافة:", reply_markup=InlineKeyboardMarkup(kb))
@@ -647,7 +647,7 @@ def panel_callback(update: Update, context: CallbackContext):
 
         if data == "ch_add":
             query.answer()
-            query.edit_message_text("أرسل معرف القناة أو اسم المستخدم (مثال: -1001234567890 أو @channelusername):")
+            query.edit_message_text("📝 أرسل معرف القناة أو اسم المستخدم:\n\n📌 أمثلة:\n• -1001234567890\n• @channelusername\n\n⚠️ تأكد من إضافة البوت للقناة كأدمن أولاً!")
             context.user_data['awaiting_add_channel'] = True
             return
 
@@ -854,7 +854,11 @@ def text_message_handler(update: Update, context: CallbackContext):
             update.message.reply_text(f"تمت إضافة القناة/جروب: {chat.id} - {chat.title or chat.username}")
             owner_notify(f"Channel added by {user.id} ({user.username}) -> {chat.id}")
         except Exception as e:
-            update.message.reply_text(f"خطأ بجلب القناة: {e}")
+            error_msg = str(e)
+            if "Chat not found" in error_msg or "chat not found" in error_msg.lower():
+                update.message.reply_text("❌ القناة غير موجودة أو البوت غير مضاف إليها.\n\nتأكد من:\n• معرف القناة صحيح\n• البوت مضاف للقناة كأدمن\n• القناة عامة أو البوت له صلاحية الوصول")
+            else:
+                update.message.reply_text(f"خطأ بجلب القناة: {error_msg}")
         context.user_data['awaiting_add_channel'] = False
         return
 
@@ -983,7 +987,8 @@ def fetch_and_forward_once():
             until = mm.get("until")
             if until:
                 try:
-                    until_dt = datetime.fromisoformat(until)
+                    until_str = str(until) if until else ""
+                    until_dt = datetime.fromisoformat(until_str)
                     if datetime.utcnow() >= until_dt:
                         mm = {"on": False, "reason": "", "until": None}
                         set_setting("maintenance_mode", mm)
