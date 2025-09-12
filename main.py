@@ -1,2336 +1,1167 @@
-import os
-import asyncio
-import logging
-from datetime import datetime, timedelta
-from telethon import TelegramClient, events, Button
-from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError, FloodWaitError, ChannelPrivateError, ChatAdminRequiredError
-from dotenv import load_dotenv
-# تم حذف keep_alive لحل المشاكل
-import sqlite3
-import threading
-import time
+#!/usr/bin/env python3
+# news_forwarder_bot_v4.py
+# Requires:
+# pip install python-telegram-bot==13.15 feedparser apscheduler python-dotenv requests
 
-# Load environment variables
+import os
+import json
+import sqlite3
+import logging
+import traceback
+import base64
+import requests
+from datetime import datetime, timedelta
+from hashlib import sha256
+from functools import wraps
+
+import feedparser
+import pytz
+from apscheduler.schedulers.background import BackgroundScheduler
+from telegram import Bot, Update, ParseMode, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Updater, CommandHandler, CallbackQueryHandler, CallbackContext, ChatMemberHandler, MessageHandler, Filters
+
+from dotenv import load_dotenv
 load_dotenv()
 
-# Configure comprehensive logging 
+# ---------------------------
+# Config (ضع القيم في .env)
+# ---------------------------
+BOT_TOKEN = os.getenv("BOT_TOKEN", "PUT_YOUR_TOKEN_HERE")
+OWNER_ID = int(os.getenv("OWNER_ID", "7124431342"))
+DB_PATH = os.getenv("DB_PATH", "news_forwarder_bot_v4.db")
+LOG_FILE = os.getenv("LOG_FILE", "news_forwarder_bot_v4.log")
+CHECK_INTERVAL_SECONDS = int(os.getenv("CHECK_INTERVAL_SECONDS", "300"))
+
+# Default sources (editable)
+DEFAULT_SOURCES = [
+    {"url": "https://www.aljazeera.net/xml/rss/all.xml", "name": "Al Jazeera"},
+    {"url": "https://www.wafa.ps/rss.aspx", "name": "WAFA"},
+    {"url": "https://www.maannews.net/rss/ar/all.xml", "name": "Maan"},
+    {"url": "https://arabic.rt.com/rss/", "name": "RT Arabic"},
+    {"url": "https://www.france24.com/ar/rss", "name": "France24 Arabic"}
+]
+
+# ---------------------------
+# Logging
+# ---------------------------
 logging.basicConfig(
-    format='%(asctime)s [%(levelname)8s] %(name)s: %(message)s',
+    filename=LOG_FILE,
     level=logging.INFO,
-    handlers=[
-        logging.FileHandler('telegram_bot.log', encoding='utf-8'),
-        logging.StreamHandler()
-    ]
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
+logger = logging.getLogger(__name__)
 
-# إنشاء logger مخصص للبوت
-bot_logger = logging.getLogger('TelegramBot')
-bot_logger.setLevel(logging.DEBUG)
-
-# Database setup
-def init_database():
-    conn = sqlite3.connect("bot.db", check_same_thread=False)
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS users (
-            user_id INTEGER PRIMARY KEY,
-            username TEXT,
-            first_name TEXT,
-            phone_number TEXT,
-            session_string TEXT,
-            is_verified INTEGER DEFAULT 0
-        )
-    ''')
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS vip_users (
-            user_id INTEGER PRIMARY KEY,
-            end_date TEXT,
-            is_active INTEGER DEFAULT 1
-        )
-    ''')
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS banned_users (
-            user_id INTEGER PRIMARY KEY,
-            ban_expires TEXT,
-            is_active INTEGER DEFAULT 1
-        )
-    ''')
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS admins (
-            user_id INTEGER PRIMARY KEY,
-            permissions TEXT DEFAULT 'basic'
-        )
-    ''')
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS bot_settings (
-            setting_name TEXT PRIMARY KEY,
-            setting_value TEXT
-        )
-    ''')
-    
-    # تحديث جدول القنوات لدعم أكثر من قناة لكل مستخدم
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS user_channels (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            channel_id TEXT,
-            channel_name TEXT,
-            source_channels TEXT,
-            forward_mode TEXT DEFAULT 'with_source',
-            is_active INTEGER DEFAULT 1,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    
-    # إضافة عمود forward_mode للجداول الموجودة
+def push_log(level, message):
+    if level == "INFO":
+        logger.info(message)
+    else:
+        logger.error(message)
     try:
-        cursor.execute('ALTER TABLE user_channels ADD COLUMN forward_mode TEXT DEFAULT "with_source"')
-    except sqlite3.OperationalError:
-        pass  # العمود موجود بالفعل
-    
-    # جدول لتتبع حالة التحويل
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS forwarding_status (
-            user_id INTEGER PRIMARY KEY,
-            is_active INTEGER DEFAULT 0,
-            last_activity TEXT,
-            error_count INTEGER DEFAULT 0
-        )
-    ''')
-    
-    cursor.execute('INSERT OR IGNORE INTO admins (user_id, permissions) VALUES (7124431342, "super_admin")')
-    cursor.execute('INSERT OR IGNORE INTO bot_settings (setting_name, setting_value) VALUES ("bot_status", "active")')
-    
+        cur = db.cursor()
+        cur.execute("INSERT INTO events (ts, level, message) VALUES (?, ?, ?)",
+                    (datetime.utcnow().isoformat(), level, message[:2000]))
+        db.commit()
+    except Exception as e:
+        logger.error("Failed to write event to DB: %s", e)
+
+# ---------------------------
+# DB init
+# ---------------------------
+def init_db():
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    c = conn.cursor()
+    # channels
+    c.execute("""
+    CREATE TABLE IF NOT EXISTS channels (
+        chat_id TEXT PRIMARY KEY,
+        title TEXT,
+        added_by INTEGER,
+        added_at TEXT,
+        blocked INTEGER DEFAULT 0
+    )""")
+    # admins
+    c.execute("""
+    CREATE TABLE IF NOT EXISTS admins (
+        user_id INTEGER PRIMARY KEY,
+        username TEXT,
+        permissions TEXT,
+        added_at TEXT
+    )""")
+    # sources
+    c.execute("""
+    CREATE TABLE IF NOT EXISTS sources (
+        url TEXT PRIMARY KEY,
+        name TEXT,
+        enabled INTEGER DEFAULT 1,
+        added_at TEXT
+    )""")
+    # sent links
+    c.execute("""
+    CREATE TABLE IF NOT EXISTS sent_links (
+        link_hash TEXT PRIMARY KEY,
+        url TEXT,
+        posted_at TEXT
+    )""")
+    # bans (perm or temp)
+    c.execute("""
+    CREATE TABLE IF NOT EXISTS bans (
+        user_id INTEGER PRIMARY KEY,
+        username TEXT,
+        reason TEXT,
+        expires_at TEXT,
+        banned_at TEXT
+    )""")
+    # events logs
+    c.execute("""
+    CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT,
+        level TEXT,
+        message TEXT
+    )""")
+    # settings
+    c.execute("""
+    CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )""")
     conn.commit()
-    conn.close()
+    return conn
 
-# Database helper functions with thread safety
-def get_db_connection():
-    return sqlite3.connect("bot.db", check_same_thread=False)
+db = init_db()
 
-def is_admin(user_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT user_id FROM admins WHERE user_id = ?", (user_id,))
-    result = cursor.fetchone()
-    conn.close()
-    return bool(result)
+# ---------------------------
+# Settings helpers
+# ---------------------------
+def set_setting(k, v):
+    cur = db.cursor()
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, json.dumps(v)))
+    db.commit()
 
-def is_super_admin(user_id):
-    return user_id == 7124431342
+def get_setting(k, default=None):
+    cur = db.cursor()
+    cur.execute("SELECT value FROM settings WHERE key = ?", (k,))
+    r = cur.fetchone()
+    if not r:
+        return default
+    return json.loads(r[0])
 
-def is_user_banned(user_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT ban_expires FROM banned_users WHERE user_id = ? AND is_active = 1", (user_id,))
-    result = cursor.fetchone()
-    
-    if not result:
-        conn.close()
+# default settings
+if get_setting("global_enabled") is None:
+    set_setting("global_enabled", True)
+if get_setting("auto_add_channels") is None:
+    set_setting("auto_add_channels", True)
+if get_setting("download_media") is None:
+    set_setting("download_media", True)
+if get_setting("notify_owner") is None:
+    set_setting("notify_owner", True)
+if get_setting("maintenance_mode") is None:
+    set_setting("maintenance_mode", {"on": False, "reason": "", "until": None})
+
+# ---------------------------
+# Utility functions
+# ---------------------------
+def hash_link(link):
+    return sha256(link.encode()).hexdigest()
+
+def link_was_sent(link):
+    h = hash_link(link)
+    cur = db.cursor()
+    cur.execute("SELECT 1 FROM sent_links WHERE link_hash = ?", (h,))
+    return cur.fetchone() is not None
+
+def add_sent_link(link):
+    h = hash_link(link)
+    cur = db.cursor()
+    cur.execute("INSERT OR IGNORE INTO sent_links (link_hash, url, posted_at) VALUES (?, ?, ?)",
+                (h, link, datetime.utcnow().isoformat()))
+    db.commit()
+
+def count_sent_links():
+    cur = db.cursor()
+    cur.execute("SELECT COUNT(*) FROM sent_links")
+    return cur.fetchone()[0]
+
+# ---------------------------
+# DB actions for channels/sources/admins/bans
+# ---------------------------
+def add_channel_db(chat_id, title, added_by):
+    cur = db.cursor()
+    cur.execute("INSERT OR REPLACE INTO channels (chat_id, title, added_by, added_at) VALUES (?, ?, ?, ?)",
+                (str(chat_id), title or "", added_by, datetime.utcnow().isoformat()))
+    db.commit()
+    push_log("INFO", f"Channel added: {chat_id} by {added_by}")
+
+def remove_channel_db(chat_id):
+    cur = db.cursor()
+    cur.execute("DELETE FROM channels WHERE chat_id = ?", (str(chat_id),))
+    db.commit()
+    push_log("INFO", f"Channel removed: {chat_id}")
+
+def list_channels_db():
+    cur = db.cursor()
+    cur.execute("SELECT chat_id, title, blocked, added_by, added_at FROM channels")
+    return cur.fetchall()
+
+def add_source(url, name=None):
+    cur = db.cursor()
+    cur.execute("INSERT OR REPLACE INTO sources (url, name, enabled, added_at) VALUES (?, ?, ?, ?)",
+                (url, name or url, 1, datetime.utcnow().isoformat()))
+    db.commit()
+    push_log("INFO", f"Source added: {url}")
+
+def remove_source(url):
+    cur = db.cursor()
+    cur.execute("DELETE FROM sources WHERE url = ?", (url,))
+    db.commit()
+    push_log("INFO", f"Source removed: {url}")
+
+def get_enabled_sources():
+    cur = db.cursor()
+    cur.execute("SELECT url, name FROM sources WHERE enabled = 1")
+    return cur.fetchall()
+
+def set_source_enabled(url, enabled):
+    cur = db.cursor()
+    cur.execute("UPDATE sources SET enabled = ? WHERE url = ?", (1 if enabled else 0, url))
+    db.commit()
+    push_log("INFO", f"Source {'enabled' if enabled else 'disabled'}: {url}")
+
+def add_admin_db(user_id, username, perms=None):
+    if perms is None:
+        perms = ["*"]
+    cur = db.cursor()
+    cur.execute("INSERT OR REPLACE INTO admins (user_id, username, permissions, added_at) VALUES (?, ?, ?, ?)",
+                (user_id, username or "", json.dumps(perms), datetime.utcnow().isoformat()))
+    db.commit()
+    push_log("INFO", f"Admin added: {user_id} ({username}) perms={perms}")
+
+def remove_admin_db(user_id):
+    cur = db.cursor()
+    cur.execute("DELETE FROM admins WHERE user_id = ?", (user_id,))
+    db.commit()
+    push_log("INFO", f"Admin removed: {user_id}")
+
+def list_admins_db():
+    cur = db.cursor()
+    cur.execute("SELECT user_id, username, permissions, added_at FROM admins")
+    return cur.fetchall()
+
+def ban_user_db(user_id, username="", reason="", expires_at=None):
+    cur = db.cursor()
+    cur.execute("INSERT OR REPLACE INTO bans (user_id, username, reason, expires_at, banned_at) VALUES (?, ?, ?, ?, ?)",
+                (user_id, username or "", reason or "", expires_at, datetime.utcnow().isoformat()))
+    db.commit()
+    push_log("INFO", f"User banned: {user_id} username={username} reason={reason} expires_at={expires_at}")
+
+def unban_user_db(user_id):
+    cur = db.cursor()
+    cur.execute("DELETE FROM bans WHERE user_id = ?", (user_id,))
+    db.commit()
+    push_log("INFO", f"User unbanned: {user_id}")
+
+def is_banned(user_id):
+    cur = db.cursor()
+    cur.execute("SELECT expires_at FROM bans WHERE user_id = ?", (user_id,))
+    r = cur.fetchone()
+    if not r:
         return False
-    
-    if result[0]:
-        ban_expires = datetime.fromisoformat(result[0])
-        if datetime.now() > ban_expires:
-            cursor.execute("UPDATE banned_users SET is_active = 0 WHERE user_id = ?", (user_id,))
-            conn.commit()
-            conn.close()
-            return False
-    
-    conn.close()
-    return True
-
-def is_vip_user(user_id):
-    if is_admin(user_id):
+    expires = r[0]
+    if expires is None:
         return True
-    
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT end_date FROM vip_users WHERE user_id = ? AND is_active = 1", (user_id,))
-    result = cursor.fetchone()
-    
-    if not result:
-        conn.close()
-        return False
-    
-    end_date = datetime.fromisoformat(result[0])
-    if datetime.now() > end_date:
-        cursor.execute("UPDATE vip_users SET is_active = 0 WHERE user_id = ?", (user_id,))
-        conn.commit()
-        conn.close()
-        return False
-    
-    conn.close()
-    return True
+    try:
+        expires_dt = datetime.fromisoformat(expires)
+        if datetime.utcnow() >= expires_dt:
+            # expired -> remove
+            unban_user_db(user_id)
+            return False
+        return True
+    except Exception:
+        return True
 
-def is_user_registered(user_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT is_verified FROM users WHERE user_id = ?", (user_id,))
-    result = cursor.fetchone()
-    conn.close()
-    return bool(result and result[0])
+# ---------------------------
+# Ensure owner exists as admin
+# ---------------------------
+add_admin_db(OWNER_ID, "owner", ["*"])
 
-def get_bot_status():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT setting_value FROM bot_settings WHERE setting_name = 'bot_status'")
-    status_result = cursor.fetchone()
-    cursor.execute("SELECT setting_value FROM bot_settings WHERE setting_name = 'bot_message'")
-    message_result = cursor.fetchone()
-    conn.close()
-    
-    status = status_result[0] if status_result else "active"
-    message = message_result[0] if message_result else None
-    return status, message
+# ensure default sources exist
+for s in DEFAULT_SOURCES:
+    add_source(s["url"], s["name"])
 
-def ban_user(user_id, days=None):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    ban_expires = None
-    if days:
-        ban_expires = (datetime.now() + timedelta(days=days)).isoformat()
-    
-    cursor.execute('''
-        INSERT OR REPLACE INTO banned_users (user_id, ban_expires, is_active)
-        VALUES (?, ?, 1)
-    ''', (user_id, ban_expires))
-    
-    conn.commit()
-    conn.close()
+# ---------------------------
+# Bot init
+# ---------------------------
+bot = Bot(token=BOT_TOKEN)
+updater = Updater(token=BOT_TOKEN, use_context=True)
+dispatcher = updater.dispatcher
 
-def unban_user(user_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE banned_users SET is_active = 0 WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
-
-def add_vip_user(user_id, days):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    end_date = (datetime.now() + timedelta(days=days)).isoformat()
-    cursor.execute('''
-        INSERT OR REPLACE INTO vip_users (user_id, end_date, is_active)
-        VALUES (?, ?, 1)
-    ''', (user_id, end_date))
-    
-    conn.commit()
-    conn.close()
-
-def remove_vip_user(user_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE vip_users SET is_active = 0 WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
-
-def add_admin(user_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (user_id,))
-    conn.commit()
-    conn.close()
-
-def remove_admin(user_id):
-    if user_id == 7124431342:
-        return False
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM admins WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
-    return True
-
-def set_bot_status(status, message=None):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("INSERT OR REPLACE INTO bot_settings (setting_name, setting_value) VALUES ('bot_status', ?)", (status,))
-    if message:
-        cursor.execute("INSERT OR REPLACE INTO bot_settings (setting_name, setting_value) VALUES ('bot_message', ?)", (message,))
-    conn.commit()
-    conn.close()
-
-def get_banned_users():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT b.user_id, b.ban_expires, u.first_name, u.username
-        FROM banned_users b
-        LEFT JOIN users u ON b.user_id = u.user_id
-        WHERE b.is_active = 1
-    ''')
-    results = cursor.fetchall()
-    conn.close()
-    return results
-
-def get_vip_users():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT v.user_id, v.end_date, u.first_name, u.username
-        FROM vip_users v
-        LEFT JOIN users u ON v.user_id = u.user_id
-        WHERE v.is_active = 1
-    ''')
-    results = cursor.fetchall()
-    conn.close()
-    return results
-
-def get_admins():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT a.user_id, a.permissions, u.first_name, u.username
-        FROM admins a
-        LEFT JOIN users u ON a.user_id = u.user_id
-    ''')
-    results = cursor.fetchall()
-    conn.close()
-    return results
-
-def unban_all_users():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE banned_users SET is_active = 0")
-    conn.commit()
-    conn.close()
-
-def remove_all_admins():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM admins WHERE user_id != 7124431342")
-    conn.commit()
-    conn.close()
-
-# تحديث دوال إدارة القنوات لدعم أكثر من قناة
-def add_user_channel(user_id, channel_id, channel_name="", source_channels="", forward_mode="with_source"):
-    """إضافة قناة جديدة للمستخدم"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        INSERT INTO user_channels (user_id, channel_id, channel_name, source_channels, forward_mode, is_active)
-        VALUES (?, ?, ?, ?, ?, 1)
-    ''', (user_id, channel_id, channel_name, source_channels, forward_mode))
-    conn.commit()
-    conn.close()
-
-def update_channel_sources(user_id, channel_id, source_channels):
-    """تحديث مصادر قناة معينة"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        UPDATE user_channels 
-        SET source_channels = ?
-        WHERE user_id = ? AND channel_id = ? AND is_active = 1
-    ''', (source_channels, user_id, channel_id))
-    conn.commit()
-    conn.close()
-
-def update_channel_forward_mode(user_id, channel_id, forward_mode):
-    """تحديث نوع التحويل لقناة"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        UPDATE user_channels 
-        SET forward_mode = ?
-        WHERE user_id = ? AND channel_id = ? AND is_active = 1
-    ''', (forward_mode, user_id, channel_id))
-    conn.commit()
-    conn.close()
-
-def get_user_channels(user_id):
-    """الحصول على جميع قنوات المستخدم"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT id, channel_id, channel_name, source_channels, forward_mode, created_at 
-        FROM user_channels 
-        WHERE user_id = ? AND is_active = 1 
-        ORDER BY created_at DESC
-    ''', (user_id,))
-    results = cursor.fetchall()
-    conn.close()
-    return results
-
-def delete_user_channel(user_id, channel_id):
-    """حذف قناة من قنوات المستخدم"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        UPDATE user_channels 
-        SET is_active = 0 
-        WHERE user_id = ? AND channel_id = ?
-    ''', (user_id, channel_id))
-    conn.commit()
-    conn.close()
-
-def get_all_active_forwards():
-    """الحصول على جميع إعدادات التحويل النشطة"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT uc.user_id, uc.channel_id, uc.source_channels, u.session_string, uc.channel_name, uc.forward_mode
-        FROM user_channels uc
-        JOIN users u ON uc.user_id = u.user_id
-        WHERE uc.is_active = 1 AND u.is_verified = 1 AND uc.source_channels != ''
-    ''')
-    results = cursor.fetchall()
-    conn.close()
-    return results
-
-def add_user_to_db(user_id, username, first_name, phone_number, session_string):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        INSERT OR REPLACE INTO users (user_id, username, first_name, phone_number, session_string, is_verified)
-        VALUES (?, ?, ?, ?, ?, 1)
-    ''', (user_id, username or '', first_name or '', phone_number or '', session_string or ''))
-    conn.commit()
-    conn.close()
-
-def update_forwarding_status(user_id, is_active, error_count=0):
-    """تحديث حالة التحويل للمستخدم"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        INSERT OR REPLACE INTO forwarding_status 
-        (user_id, is_active, last_activity, error_count)
-        VALUES (?, ?, ?, ?)
-    ''', (user_id, is_active, datetime.now().isoformat(), error_count))
-    conn.commit()
-    conn.close()
-
-def get_forwarding_status(user_id):
-    """الحصول على حالة التحويل للمستخدم"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT is_active, last_activity, error_count 
-        FROM forwarding_status 
-        WHERE user_id = ?
-    ''', (user_id,))
-    result = cursor.fetchone()
-    conn.close()
-    return result
-
-# Initialize database
-init_database()
-
-class MessageForwarder:
-    """كلاس محدث لتحويل الرسائل مع دعم أفضل"""
-    def __init__(self):
-        self.clients = {}
-        self.forward_mappings = {}
-        self.last_forwarded_messages = {}
-        self._initializing = False
-        self._monitoring_active = False
-        self._restart_lock = False
-        self.message_handlers = {}  # تخزين معرفات المستمعات
-        
-    async def initialize_user_clients(self):
-        """تهيئة جلسات المستخدمين مع معالجة أفضل للأخطاء"""
-        if self._initializing:
-            print("🔄 التهيئة قيد التشغيل بالفعل...")
-            return
-        
-        self._initializing = True
-        
+def owner_notify(text):
+    if get_setting("notify_owner", True):
         try:
-            # إغلاق الجلسات السابقة
-            await self.cleanup_clients()
-            
-            forwards = get_all_active_forwards()
-            print(f"🔄 تحميل {len(forwards)} إعداد تحويل نشط...")
-            
-            for user_id, target_channel, source_channels, session_string, channel_name, forward_mode in forwards:
-                if session_string and session_string.strip():
-                    await self._initialize_single_user(user_id, target_channel, source_channels, session_string, channel_name, forward_mode)
-                        
+            bot.send_message(chat_id=OWNER_ID, text=text, parse_mode=ParseMode.HTML)
         except Exception as e:
-            print(f"❌ خطأ في تهيئة جلسات المستخدمين: {e}")
-        finally:
-            self._initializing = False
-    
-    async def _initialize_single_user(self, user_id, target_channel, source_channels, session_string, channel_name, forward_mode="with_source"):
-        """تهيئة جلسة مستخدم واحد"""
-        try:
-            api_id_env = os.getenv('API_ID')
-            api_hash = os.getenv('API_HASH')
-            
-            if not api_id_env or not api_hash:
-                print(f"❌ مفاتيح API مفقودة للمستخدم {user_id}")
-                return
-                
-            api_id = int(api_id_env)
-            
-            client = TelegramClient(StringSession(session_string), api_id, api_hash)
-            await client.start()
-            
-            # التحقق من صحة الجلسة
-            me = await client.get_me()
-            if not me:
-                print(f"❌ جلسة غير صالحة للمستخدم {user_id}")
-                update_forwarding_status(user_id, False, 1)
-                return
-            
-            # التحقق من صلاحيات القنوات
-            sources = [s.strip() for s in source_channels.split(',') if s.strip()]
-            verified_sources = await self.verify_channel_access(client, sources, user_id)
-            
-            if not verified_sources:
-                print(f"⚠️ لا توجد قنوات مصدر صالحة للمستخدم {user_id}")
-                await client.disconnect()
-                update_forwarding_status(user_id, False, 1)
-                return
-            
-            # التحقق من القناة المستهدفة
-            target_valid = await self.verify_target_channel(client, target_channel, user_id)
-            if not target_valid:
-                print(f"❌ القناة المستهدفة غير صالحة للمستخدم {user_id}")
-                await client.disconnect()
-                update_forwarding_status(user_id, False, 1)
-                return
-            
-            self.clients[user_id] = client
-            
-            # تخزين معلومات التحويل
-            mapping_key = f"{user_id}_{target_channel}"
-            self.forward_mappings[mapping_key] = {
-                'user_id': user_id,
-                'target': target_channel,
-                'target_name': channel_name,
-                'sources': verified_sources,
-                'client': client,
-                'forward_mode': forward_mode
-            }
-            
-            # تسجيل مستمعات الرسائل
-            await self._setup_message_listeners(client, user_id, target_channel, verified_sources)
-            
-            print(f"✅ تم تحميل جلسة المستخدم {user_id} مع {len(verified_sources)} قنوات مصدر")
-            update_forwarding_status(user_id, True, 0)
-            
-        except Exception as e:
-            print(f"❌ خطأ في تحميل جلسة المستخدم {user_id}: {e}")
-            update_forwarding_status(user_id, False, 1)
-    
-    async def _setup_message_listeners(self, client, user_id, target_channel, sources):
-        """إعداد مستمعات الرسائل للقنوات المصدر مع منع التكرار"""
-        handler_key = f"{user_id}_{target_channel}"
-        
-        # إزالة المعالجات السابقة إن وجدت
-        if handler_key in self.message_handlers:
-            for handler in self.message_handlers[handler_key]:
+            push_log("ERROR", f"Owner notify failed: {e}")
+
+# ---------------------------
+# Permission system (advanced)
+# ---------------------------
+PERMISSIONS_LIST = {
+    "add_channel": "إضافة قناة/جروب",
+    "remove_channel": "حذف قناة/جروب",
+    "list_channels": "عرض القنوات",
+    "add_source": "إضافة مصدر RSS/API",
+    "remove_source": "حذف مصدر",
+    "toggle_source": "تفعيل/تعطيل مصدر",
+    "toggle_all_sources": "تعطيل/تفعيل كل المصادر دفعة واحدة",
+    "post_manual": "نشر يدوي (send_manual)",
+    "block_channel": "حظر قناة من النشر",
+    "unblock_channel": "فك حظر قناة",
+    "add_admin": "إضافة أدمن",
+    "remove_admin": "حذف أدمن",
+    "list_admins": "عرض الأدمنز",
+    "grant_perm": "منح صلاحية لأدمن",
+    "revoke_perm": "سحب صلاحية من أدمن",
+    "ban_user": "حظر مستخدم",
+    "unban_user": "رفع حظر مستخدم",
+    "view_logs": "عرض السجلات (Logs)",
+    "clean_links": "تنظيف sent_links",
+    "toggle_global": "تشغيل/إيقاف البوت العام",
+    "toggle_maintenance": "تشغيل/إيقاف وضع الصيانة",
+    "export_logs": "تصدير السجلات",
+    "manage_settings": "تعديل الإعدادات العامة",
+    "manage_media": "تفعيل/تعطيل تنزيل الوسائط",
+    "manage_notifications": "تفعيل/تعطيل إشعارات المالك"
+}
+
+PRESET_ROLES = {
+    "owner": list(PERMISSIONS_LIST.keys()),
+    "manager": ["add_channel","remove_channel","add_source","remove_source","toggle_source","post_manual","list_channels","list_admins","view_logs","export_logs"],
+    "moderator": ["block_channel","unblock_channel","ban_user","unban_user","post_manual"],
+    "editor": ["add_source","toggle_source","post_manual","manage_media"],
+    "viewer": ["list_channels","list_admins","view_logs"]
+}
+
+def get_admin_permissions(user_id):
+    cur = db.cursor()
+    cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user_id,))
+    r = cur.fetchone()
+    if not r:
+        return []
+    try:
+        perms = json.loads(r[0])
+        if perms == ["*"]:
+            return list(PERMISSIONS_LIST.keys())
+        return perms
+    except Exception:
+        return []
+
+def set_admin_permissions(user_id, perms_list):
+    cur = db.cursor()
+    cur.execute("UPDATE admins SET permissions = ? WHERE user_id = ?", (json.dumps(perms_list), user_id))
+    db.commit()
+    push_log("INFO", f"Permissions set for admin {user_id}: {perms_list}")
+    owner_notify(f"صلاحيات المُستخدم {user_id} تعدَّلت: {perms_list}")
+
+def add_permission_to_admin(user_id, perm):
+    perms = get_admin_permissions(user_id)
+    if perm not in PERMISSIONS_LIST:
+        return False, "Permission unknown"
+    if "*" in perms:
+        return True, "Already has all perms"
+    if perm in perms:
+        return True, "Already has permission"
+    perms.append(perm)
+    set_admin_permissions(user_id, perms)
+    return True, "Permission granted"
+
+def remove_permission_from_admin(user_id, perm):
+    perms = get_admin_permissions(user_id)
+    if "*" in perms:
+        perms = list(PERMISSIONS_LIST.keys())
+    if perm not in perms:
+        return False, "Admin does not have this permission"
+    perms.remove(perm)
+    set_admin_permissions(user_id, perms)
+    return True, "Permission revoked"
+
+def set_preset_for_admin(user_id, preset_name):
+    if preset_name not in PRESET_ROLES:
+        return False, "Preset not found"
+    perms = PRESET_ROLES[preset_name]
+    set_admin_permissions(user_id, perms)
+    return True, f"Preset {preset_name} applied"
+
+def require_permission(permission):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(update: Update, context: CallbackContext, *a, **kw):
+            user = update.effective_user
+            # owner bypass
+            if user and user.id == OWNER_ID:
+                return func(update, context, *a, **kw)
+            # check admin record
+            cur = db.cursor()
+            cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user.id,))
+            r = cur.fetchone()
+            if not r:
                 try:
-                    client.remove_event_handler(handler)
+                    if update.effective_message:
+                        update.effective_message.reply_text("ما عندك صلاحية لتنفيذ هذا الإجراء.")
                 except:
                     pass
-        
-        self.message_handlers[handler_key] = []
-        
-        for source in sources:
+                return
             try:
-                # إنشاء معالج فريد لكل مصدر
-                async def create_handler(source_channel, target_ch, user_id_val):
-                    async def handle_new_message(event):
-                        # تحقق من عدم تكرار الرسالة
-                        message_id = f"{event.chat_id}_{event.message.id}"
-                        if message_id not in self.last_forwarded_messages:
-                            self.last_forwarded_messages[message_id] = True
-                            await self.forward_message(event, target_ch, user_id_val, source_channel)
-                            # تنظيف الذاكرة بعد 5 دقائق لتجنب التراكم
-                            # تنظيف الذاكرة بعد فترة (بدون انتظار)
-                            asyncio.create_task(self._cleanup_message_cache(message_id))
-                    return handle_new_message
-                
-                handler = await create_handler(source, target_channel, user_id)
-                client.add_event_handler(handler, events.NewMessage(chats=source))
-                self.message_handlers[handler_key].append(handler)
-                
-                print(f"🎯 بدء مراقبة {source} للمستخدم {user_id}")
-                
-            except Exception as e:
-                print(f"❌ خطأ في مراقبة {source} للمستخدم {user_id}: {e}")
-    
-    async def cleanup_clients(self):
-        """إغلاق جميع الجلسات السابقة وإزالة المستمعات"""
-        # إزالة جميع معالجات الرسائل أولاً
-        for user_id, client in self.clients.items():
+                perms = json.loads(r[0])
+            except:
+                perms = []
+            if "*" in perms or permission in perms:
+                return func(update, context, *a, **kw)
             try:
-                # إزالة جميع معالجات الأحداث لهذا العميل
-                client.remove_event_handlers()
-                await client.disconnect()
-                print(f"🔌 تم إغلاق جلسة المستخدم {user_id}")
-            except Exception as e:
-                print(f"❌ خطأ في إغلاق جلسة المستخدم {user_id}: {e}")
-        
-        self.clients.clear()
-        self.forward_mappings.clear()
-        self.message_handlers.clear()
-    
-    async def verify_channel_access(self, client, sources, user_id):
-        """التحقق من صلاحية الوصول للقنوات المصدر مع تجاهل حد المعدل المؤقت"""
-        verified_sources = []
-        
-        for source in sources:
-            try:
-                entity = await client.get_entity(source)
-                
-                # محاولة قراءة آخر رسالة للتأكد من صحة الوصول
-                messages = await client.get_messages(entity, limit=1)
-                
-                verified_sources.append(source)
-                print(f"✅ تحقق من صلاحية الوصول للقناة {source} للمستخدم {user_id}")
-                
-            except FloodWaitError as e:
-                # تجاهل حد المعدل وإضافة المصدر كصالح مؤقتاً
-                print(f"⚠️ حد معدل لـ {source} - سيتم المحاولة لاحقاً")
-                verified_sources.append(source)  # إضافة رغم الخطأ المؤقت
-                continue
-            except Exception as e:
-                print(f"❌ خطأ في التحقق من القناة {source} للمستخدم {user_id}: {e}")
-                # إذا كان خطأ في حل الاسم، أضفه أيضاً كمؤقت
-                if "ResolveUsernameRequest" in str(e) or "wait" in str(e).lower():
-                    print(f"⚠️ سيتم إضافة {source} مؤقتاً رغم الخطأ")
-                    verified_sources.append(source)
-                continue
-        
-        return verified_sources
-    
-    async def verify_target_channel(self, client, target_channel, user_id):
-        """التحقق من صلاحية القناة المستهدفة مع تجاهل حد المعدل المؤقت"""
-        try:
-            entity = await client.get_entity(target_channel)
-            
-            # التحقق من صلاحيات الإرسال
-            permissions = await client.get_permissions(entity, 'me')
-            if permissions and permissions.is_banned:
-                print(f"❌ المستخدم {user_id} محظور من القناة {target_channel}")
-                return False
-            
-            print(f"✅ تحقق من صلاحية القناة المستهدفة {target_channel} للمستخدم {user_id}")
-            return True
-            
-        except FloodWaitError as e:
-            print(f"⚠️ حد معدل للقناة المستهدفة {target_channel} - سيتم قبولها مؤقتاً")
-            return True  # قبول مؤقت رغم حد المعدل
-        except Exception as e:
-            print(f"❌ خطأ في التحقق من القناة المستهدفة {target_channel} للمستخدم {user_id}: {e}")
-            # إذا كان خطأ في حل الاسم، اقبلها مؤقتاً
-            if "ResolveUsernameRequest" in str(e) or "wait" in str(e).lower():
-                print(f"⚠️ سيتم قبول القناة المستهدفة {target_channel} مؤقتاً رغم الخطأ")
-                return True
-            return False
-    
-    async def _cleanup_message_cache(self, message_id):
-        """تنظيف رسالة من الذاكرة بعد فترة"""
-        await asyncio.sleep(300)  # 5 دقائق
-        self.last_forwarded_messages.pop(message_id, None)
-        
-    async def forward_message(self, event, target_channel, user_id, source_channel):
-        """تحويل الرسالة إلى القناة المستهدفة مع معالجة محسنة للأخطاء ومنع التكرار"""
-        # التحقق من عدم تكرار الرسالة
-        message_key = f"{event.chat_id}_{event.message.id}_{user_id}_{target_channel}"
-        if message_key in self.last_forwarded_messages:
-            return  # الرسالة تم تحويلها بالفعل
-        
-        max_retries = 2  # تقليل عدد المحاولات لتجنب التكرار
-        retry_count = 0
-        
-        while retry_count < max_retries:
-            try:
-                client = self.clients.get(user_id)
-                if not client:
-                    print(f"❌ جلسة المستخدم {user_id} غير موجودة")
-                    return
-                
-                # التحقق من صلاحيات المستخدم (تبسيط الفحص)
-                if not is_user_registered(user_id) or is_user_banned(user_id):
-                    return
-                
-                # الحصول على نوع التحويل
-                forward_mode = "with_source"  # القيمة الافتراضية
-                
-                # البحث عن إعدادات التحويل للمستخدم
-                for mapping_key, mapping_data in self.forward_mappings.items():
-                    if mapping_data['user_id'] == user_id and mapping_data['target'] == target_channel:
-                        forward_mode = mapping_data.get('forward_mode', 'with_source')
-                        break
-                
-                # تسجيل الرسالة لمنع التكرار
-                self.last_forwarded_messages[message_key] = True
-                
-                # تحويل الرسالة بناءً على نوع التحويل
-                if forward_mode == "without_source":
-                    # إرسال الرسالة بدون ذكر المصدر
-                    if event.message.media:
-                        await client.send_file(
-                            target_channel,
-                            event.message.media,
-                            caption=event.message.text or ""
-                        )
-                    else:
-                        await client.send_message(
-                            target_channel,
-                            event.message.text or ""
-                        )
-                    print(f"📤 تم إرسال رسالة {event.message.id} من {source_channel} إلى {target_channel} (بدون ذكر المصدر)")
-                else:
-                    # تحويل الرسالة مع ذكر المصدر
-                    await client.forward_messages(target_channel, event.message)
-                    print(f"📤 تم تحويل رسالة {event.message.id} من {source_channel} إلى {target_channel} (مع ذكر المصدر)")
-                
-                # تنظيف الذاكرة بعد 10 دقائق لتجنب التراكم
-                async def cleanup_message_memory():
-                    await asyncio.sleep(600)  # 10 دقائق
-                    self.last_forwarded_messages.pop(message_key, None)
-                
-                asyncio.create_task(cleanup_message_memory())
-                
-                # تحديث حالة التحويل
-                update_forwarding_status(user_id, True, 0)
-                break
-                
-            except FloodWaitError as e:
-                retry_count += 1
-                wait_seconds = e.seconds + 5
-                print(f"⏳ انتظار {wait_seconds} ثانية بسبب FloodWait للمستخدم {user_id}")
-                if retry_count < max_retries:
-                    await asyncio.sleep(wait_seconds)
-                else:
-                    print(f"❌ فشل تحويل الرسالة بعد {max_retries} محاولات للمستخدم {user_id}")
-                    update_forwarding_status(user_id, False, retry_count)
-                    
-            except (ChannelPrivateError, ChatAdminRequiredError) as e:
-                print(f"❌ مشكلة في الصلاحيات للمستخدم {user_id}: {e}")
-                update_forwarding_status(user_id, False, 1)
-                break
-                
-            except Exception as e:
-                retry_count += 1
-                print(f"❌ خطأ في تحويل الرسالة للمستخدم {user_id} - محاولة {retry_count}: {e}")
-                if retry_count < max_retries:
-                    await asyncio.sleep(2)
-                else:
-                    print(f"❌ فشل تحويل الرسالة نهائياً للمستخدم {user_id}")
-                    update_forwarding_status(user_id, False, retry_count)
-    
-    async def verify_user_permissions(self, user_id):
-        """التحقق من صلاحيات المستخدم للتحويل"""
-        # التحقق من أن المستخدم مسجل أو VIP أو admin
-        if not is_user_registered(user_id) and not is_vip_user(user_id) and not is_admin(user_id):
-            return False
-        
-        # التحقق من أن المستخدم غير محظور
-        if is_user_banned(user_id):
-            return False
-        
-        # التحقق من حالة البوت
-        bot_status, _ = get_bot_status()
-        if bot_status != "active" and not is_admin(user_id):
-            return False
-        
+                if update.effective_message:
+                    update.effective_message.reply_text("محجوز: ما عندك صلاحية كافية لتنفيذ هذا الإجراء.")
+            except:
+                pass
+            push_log("INFO", f"Unauthorized attempt by {user.id} to run {permission}")
+            return
+        return wrapper
+    return decorator
+
+# ---------------------------
+# Inline admin panel (main)
+# ---------------------------
+def encode_id(s: str) -> str:
+    return base64.urlsafe_b64encode(s.encode()).decode()
+
+def decode_id(s: str) -> str:
+    return base64.urlsafe_b64decode(s.encode()).decode()
+
+def build_main_panel():
+    kb = [
+        [InlineKeyboardButton("المصادر (Sources)", callback_data="panel:sources")],
+        [InlineKeyboardButton("القنوات (Channels)", callback_data="panel:channels")],
+        [InlineKeyboardButton("الأدمن (Admins)", callback_data="panel:admins")],
+        [InlineKeyboardButton("إعدادات البوت (Bot Settings)", callback_data="panel:settings")],
+        [InlineKeyboardButton("أدوات الصيانة (Maintenance Tools)", callback_data="panel:maintenance")],
+        [InlineKeyboardButton("السجلات (Logs)", callback_data="panel:logs")],
+        [InlineKeyboardButton("إغلاق", callback_data="panel:close")]
+    ]
+    return InlineKeyboardMarkup(kb)
+
+def build_admins_panel_buttons():
+    rows = list_admins_db()
+    kb = []
+    for uid, username, perms, added_at in rows:
+        label = f"{uid} | @{username}" if username else str(uid)
+        kb.append([InlineKeyboardButton(label, callback_data="adm_view:" + str(uid))])
+    kb.append([InlineKeyboardButton("إضافة أدمن", callback_data="adm_add")])
+    kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
+    return InlineKeyboardMarkup(kb)
+
+# ---------------------------
+# Handlers: admin panel & callbacks
+# ---------------------------
+def restricted(func):
+    def wrapper(update: Update, context: CallbackContext):
+        user = update.effective_user
+        if is_banned(user.id):
+            update.message.reply_text("ممنوع من استخدام البوت (محظور).")
+            return
+        if user.id == OWNER_ID:
+            return func(update, context)
+        cur = db.cursor()
+        cur.execute("SELECT permissions FROM admins WHERE user_id = ?", (user.id,))
+        r = cur.fetchone()
+        if not r:
+            update.message.reply_text("ما عندك صلاحية لذلك.")
+            return
+        return func(update, context)
+    return wrapper
+
+@restricted
+def cmd_adminpanel(update: Update, context: CallbackContext):
+    update.message.reply_text("لوحة التحكم - اختر قسم:", reply_markup=build_main_panel())
+
+def admin_panel_callback_adm_view(update: Update, context: CallbackContext):
+    query = update.callback_query
+    data = query.data
+    if not data.startswith("adm_view:"):
+        return False
+    uid = int(data.split(":",1)[1])
+    cur = db.cursor()
+    cur.execute("SELECT user_id, username, permissions, added_at FROM admins WHERE user_id = ?", (uid,))
+    r = cur.fetchone()
+    if not r:
+        query.answer("الأدمن غير موجود")
         return True
-    
-    async def restart_forwarding(self):
-        """إعادة تشغيل نظام التحويل مع منع التداخل"""
-        if self._restart_lock:
-            print("🔄 إعادة التشغيل قيد التنفيذ بالفعل...")
-            return
-        
-        self._restart_lock = True
-        try:
-            print("🔄 إعادة تشغيل نظام التحويل...")
-            await self.cleanup_clients()
-            await self.initialize_user_clients()
-            print("✅ تم إعادة تشغيل نظام التحويل بنجاح")
-        finally:
-            self._restart_lock = False
-
-class TelegramBot:
-    def __init__(self):
-        api_id_str = os.getenv('API_ID')
-        self.api_hash = os.getenv('API_HASH')
-        self.bot_token = os.getenv('BOT_TOKEN')
-        
-        if not api_id_str or not self.api_hash or not self.bot_token:
-            raise ValueError("Missing required environment variables")
-            
-        try:
-            self.api_id = int(api_id_str) if api_id_str else 0
-        except (ValueError, TypeError):
-            raise ValueError("API_ID must be a valid integer")
-        
-        if not self.api_hash or not self.api_id:
-            raise ValueError("Missing API credentials")
-        self.bot = TelegramClient('bot_session', self.api_id, self.api_hash or '')
-        
-        # Store pending operations
-        self.pending_registrations = {}
-        self.pending_codes = {}
-        self.pending_2fa = {}
-        self.pending_inputs = {}
-        self.pending_channel_operations = {}
-        
-        # إضافة نظام تحويل الرسائل المحدث
-        try:
-            self.message_forwarder = MessageForwarder()
-        except Exception as e:
-            bot_logger.error(f"❌ خطأ في إنشاء MessageForwarder: {e}")
-            self.message_forwarder = None
-
-    async def start_bot(self):
-        try:
-            bot_logger.info("🚀 بدء تشغيل البوت...")
-            
-            if not self.bot_token:
-                bot_logger.error("❌ BOT_TOKEN غير موجود!")
-                raise ValueError("BOT_TOKEN is required")
-            
-            bot_logger.info("🔑 تم تحميل التوكن بنجاح")
-            
-            # تشغيل البوت مع تسجيل مفصل
-            await self.bot.start(bot_token=self.bot_token)
-            
-            # التحقق من معلومات البوت
-            me = await self.bot.get_me()
-            bot_username = getattr(me, 'username', 'unknown')
-            bot_first_name = getattr(me, 'first_name', 'غير محدد')
-            bot_id = getattr(me, 'id', 0)
-            
-            bot_logger.info(f"✅ البوت متصل بنجاح: @{bot_username}")
-            bot_logger.info(f"📋 اسم البوت: {bot_first_name}")
-            bot_logger.info(f"🆔 معرف البوت: {bot_id}")
-            
-            # تسجيل معالجات الأحداث مع تسجيل مفصل
-            bot_logger.info("📝 تسجيل معالجات الأحداث...")
-            
-            # تسجيل معالجات الأوامر أولاً (أولوية عالية) - أنماط بسيطة
-            command_handlers = [
-                (self.handle_start, events.NewMessage(pattern='/start'), "start"),
-                (self.handle_help, events.NewMessage(pattern='/help'), "help"),
-                (self.handle_settings, events.NewMessage(pattern='/settings'), "settings"),
-                (self.handle_admin, events.NewMessage(pattern='/admin'), "admin"),
-                (self.handle_login, events.NewMessage(pattern='/login'), "login")
-            ]
-            
-            # معالج callbacks  
-            callback_handlers = [
-                (self.handle_callback, events.CallbackQuery(), "callback")
-            ]
-            
-            # معالج الرسائل العام (أولوية منخفضة - آخر شيء)
-            general_handlers = [
-                (self.handle_message, events.NewMessage(), "message")
-            ]
-            
-            # دمج جميع المعالجات بالترتيب الصحيح
-            handlers = command_handlers + callback_handlers + general_handlers
-            
-            for handler, event_type, name in handlers:
-                try:
-                    self.bot.add_event_handler(handler, event_type)
-                    bot_logger.debug(f"✅ تم تسجيل معالج {name}")
-                except Exception as e:
-                    bot_logger.error(f"❌ فشل في تسجيل معالج {name}: {e}")
-            
-            bot_logger.info("🔄 تشغيل نظام تحويل الرسائل...")
-            
-            # تشغيل نظام تحويل الرسائل مع معالجة الأخطاء
-            try:
-                await self.message_forwarder.initialize_user_clients()
-                bot_logger.info("✅ تم تشغيل نظام تحويل الرسائل بنجاح")
-            except Exception as e:
-                bot_logger.error(f"⚠️ خطأ في تشغيل نظام التحويل: {e}")
-            
-            bot_logger.info("🤖 تم تشغيل البوت بنجاح!")
-            bot_logger.info(f"🔗 رابط البوت: https://t.me/{bot_username}")
-            print("🤖 تم تشغيل البوت بنجاح!")
-            print(f"🔗 رابط البوت: https://t.me/{bot_username}")
-            bot_logger.info("🎯 البوت جاهز لاستقبال الأوامر!")
-            
-            await self.bot.run_until_disconnected()
-            
-        except Exception as e:
-            bot_logger.error(f"❌ خطأ حرج في تشغيل البوت: {e}")
-            bot_logger.critical(f"❌ خطأ حرج: {e}")
-            print(f"❌ خطأ حرج: {e}")
-            raise
-
-    async def handle_start(self, event):
-        user_id = event.sender_id
-        message_text = event.message.text
-        
-        try:
-            bot_logger.info(f"🎯 معالج /start تم استدعاؤه! المستخدم: {user_id}, الرسالة: '{message_text}'")
-            
-            # التأكد من أن هذه رسالة start حقيقية
-            if not message_text or not message_text.startswith('/start'):
-                bot_logger.warning(f"⚠️ معالج /start استُدعي برسالة خاطئة: '{message_text}'")
-                return
-                
-            bot_logger.info(f"✅ تأكيد: هذه رسالة /start صحيحة من المستخدم {user_id}")
-            
-            # الحصول على معلومات المستخدم
-            user = await event.get_sender()
-            username = user.username or "بدون اسم مستخدم"
-            first_name = user.first_name or "بدون اسم"
-            
-            bot_logger.info(f"👤 معلومات المستخدم: {first_name} (@{username})")
-            
-            # التحقق من حالة البوت
-            bot_status, status_message = get_bot_status()
-            bot_logger.debug(f"🔍 حالة البوت: {bot_status}")
-            
-            if bot_status != "active" and not is_admin(user_id):
-                bot_logger.warning(f"🚫 البوت متوقف - رفض الوصول للمستخدم {user_id}")
-                if status_message:
-                    await event.respond(f"🚫 البوت متوقف حالياً\n\n{status_message}")
-                else:
-                    await event.respond("🚫 البوت متوقف حالياً. يرجى المحاولة لاحقاً")
-                return
-            
-            # التحقق من الحظر
-            if is_user_banned(user_id):
-                bot_logger.warning(f"🚫 المستخدم المحظور {user_id} حاول الوصول")
-                await event.respond("🚫 تم حظرك من استخدام البوت")
-                return
-            
-            bot_logger.info(f"✅ المستخدم {user_id} يستطيع الوصول للبوت")
-            
-            welcome_text = f"مرحباً {user.first_name}! 👋\n\n"
-            welcome_text += "🤖 بوت تحويل الرسائل المطور\n"
-            welcome_text += "📤 يمكنك تحويل الرسائل من قنوات متعددة إلى قنواتك\n\n"
-            
-            keyboard = []
-            
-            if is_user_registered(user_id):
-                bot_logger.info(f"📋 المستخدم {user_id} مسجل في النظام")
-                welcome_text += "✅ أنت مسجل في النظام\n"
-                keyboard = [
-                    [Button.inline("⚙️ الإعدادات", b"user_settings"), Button.inline("📋 قنواتي", b"my_channels")],
-                    [Button.inline("🔄 إعادة تشغيل التحويل", b"restart_forwarding")]
-                ]
-            else:
-                bot_logger.info(f"📱 المستخدم {user_id} غير مسجل - يحتاج تسجيل")
-                welcome_text += "📱 يرجى تسجيل رقم هاتفك أولاً\n"
-                keyboard = [
-                    [Button.inline("📱 تسجيل رقم الهاتف", b"register_phone")]
-                ]
-            
-            keyboard.append([Button.inline("📖 المساعدة", b"help")])
-            
-            # إضافة لوحة الأدمن إذا كان المستخدم أدمن
-            if is_admin(user_id):
-                bot_logger.info(f"🛡️ المستخدم {user_id} أدمن - إضافة لوحة الأدمن")
-                keyboard.append([Button.inline("🛡️ لوحة الأدمن", b"admin_menu")])
-            
-            await self.safe_edit_or_respond(event, welcome_text, buttons=keyboard)
-            bot_logger.info(f"✅ تم إرسال رسالة الترحيب للمستخدم {user_id}")
-            
-        except Exception as e:
-            bot_logger.error(f"❌ خطأ في معالج /start للمستخدم {user_id}: {e}")
-            try:
-                await event.respond("❌ حدث خطأ في تشغيل الأمر. يرجى المحاولة لاحقاً")
-            except:
-                bot_logger.error("❌ فشل في إرسال رسالة الخطأ")
-
-    async def safe_edit_or_respond(self, event, message, buttons=None, parse_mode='html'):
-        """دالة آمنة لتحرير أو إرسال الرسائل"""
-        try:
-            bot_logger.debug(f"📤 محاولة إرسال رسالة بطول {len(message)} حرف")
-            
-            # التحقق من نوع الحدث
-            if hasattr(event, 'query') and event.query:
-                # هذا callback query - يجب استخدام edit
-                bot_logger.debug("🔄 استخدام edit للـ callback query")
-                try:
-                    await event.edit(message, buttons=buttons, parse_mode=parse_mode)
-                    bot_logger.debug("✅ تم تعديل الرسالة بنجاح")
-                    return
-                except Exception as edit_error:
-                    bot_logger.warning(f"⚠️ فشل في تعديل الرسالة: {edit_error}")
-                    # إذا فشل التعديل، أرسل رسالة جديدة
-                    await event.respond(message, buttons=buttons, parse_mode=parse_mode)
-                    bot_logger.debug("✅ تم إرسال رسالة جديدة بدلاً من التعديل")
-                    return
-            else:
-                # رسالة عادية
-                bot_logger.debug("📨 إرسال رسالة عادية")
-                await event.respond(message, buttons=buttons, parse_mode=parse_mode)
-                bot_logger.debug("✅ تم إرسال الرسالة بنجاح")
-                
-        except Exception as e:
-            bot_logger.error(f"❌ خطأ في إرسال الرسالة: {e}")
-            try:
-                await event.respond(message, buttons=buttons, parse_mode=parse_mode)
-                bot_logger.info("✅ تم إرسال الرسالة في المحاولة الثانية")
-            except Exception as retry_error:
-                bot_logger.error(f"❌ فشل في المحاولة الثانية: {retry_error}")
-                await event.respond("❌ حدث خطأ في إرسال الرسالة")
-
-    async def handle_callback(self, event):
-        data = event.data.decode('utf-8')
-        user_id = event.sender_id
-        
-        try:
-            bot_logger.info(f"🔘 استلام callback: {data} من المستخدم {user_id}")
-            
-            # التحقق من الحظر
-            if is_user_banned(user_id):
-                bot_logger.warning(f"🚫 محاولة callback من مستخدم محظور {user_id}")
-                await event.answer("🚫 تم حظرك من استخدام البوت", alert=True)
-                return
-        
-            # معالجة أنواع الـ callbacks المختلفة مع تسجيل مفصل
-            bot_logger.debug(f"🔍 معالجة callback: {data}")
-            
-            if data == "start":
-                bot_logger.info(f"➡️ استدعاء handle_start_callback للمستخدم {user_id}")
-                await self.handle_start_callback(event)
-            elif data == "help":
-                bot_logger.info(f"❓ عرض المساعدة للمستخدم {user_id}")
-                await self.show_help(event)
-            elif data == "register_phone":
-                bot_logger.info(f"📱 بدء تسجيل الهاتف للمستخدم {user_id}")
-                await self.start_registration(event)
-            elif data == "user_settings":
-                bot_logger.info(f"⚙️ عرض إعدادات المستخدم {user_id}")
-                await self.show_user_settings(event)
-            elif data == "my_channels":
-                bot_logger.info(f"📋 عرض قنوات المستخدم {user_id}")
-                await self.show_my_channels(event)
-            elif data == "restart_forwarding":
-                bot_logger.info(f"🔄 إعادة تشغيل التحويل للمستخدم {user_id}")
-                await self.restart_message_forwarding(event)
-            elif data == "admin_menu":
-                if is_admin(user_id):
-                    bot_logger.info(f"🛡️ عرض قائمة الأدمن للمستخدم {user_id}")
-                    await self.show_admin_menu(event)
-                else:
-                    bot_logger.warning(f"⛔ محاولة وصول غير مصرح للأدمن من المستخدم {user_id}")
-                    await event.answer("⛔ ليس لديك صلاحية الوصول!", alert=True)
-            # معالجة أزرار إدارة القنوات الجديدة
-            elif data == "add_channel":
-                await self.start_add_channel(event)
-            elif data == "add_sources":
-                await self.start_add_sources(event)
-            elif data.startswith("select_channel_"):
-                channel_id = data.replace("select_channel_", "")
-                await self.show_channel_details(event, channel_id)
-            elif data.startswith("edit_sources_"):
-                channel_id = data.replace("edit_sources_", "")
-                await self.start_edit_sources(event, channel_id)
-            elif data.startswith("forward_mode_"):
-                channel_id = data.replace("forward_mode_", "")
-                await self.toggle_forward_mode(event, channel_id)
-            elif data.startswith("delete_channel_"):
-                channel_id = data.replace("delete_channel_", "")
-                await self.confirm_delete_channel(event, channel_id)
-            elif data.startswith("confirm_delete_"):
-                channel_id = data.replace("confirm_delete_", "")
-                await self.delete_channel(event, channel_id)
-            elif data.startswith("add_source_"):
-                channel_id = data.replace("add_source_", "")
-                await self.start_add_single_source(event, channel_id)
-            elif data.startswith("remove_source_"):
-                channel_id = data.replace("remove_source_", "")
-                await self.start_remove_single_source(event, channel_id)
-            elif data.startswith("confirm_remove_source_"):
-                parts = data.replace("confirm_remove_source_", "").split("_", 1)
-                if len(parts) == 2:
-                    channel_id, source_index = parts
-                    await self.remove_source_by_index(event, channel_id, int(source_index))
-            # معالجة أزرار الأدمن
-            elif data.startswith("admin_"):
-                if is_admin(user_id):
-                    await self.handle_admin_callbacks(event, data)
-                else:
-                    await event.answer("⛔ ليس لديك صلاحية الوصول!", alert=True)
-            # معالجة أزرار إدارة المحظورين والـ VIP
-            elif data.startswith(("ban_", "vip_")):
-                if is_admin(user_id):
-                    if data.startswith("ban_"):
-                        await self.handle_ban_callbacks(event, data)
-                    elif data.startswith("vip_"):
-                        await self.handle_vip_callbacks(event, data)
-                else:
-                    await event.answer("⛔ ليس لديك صلاحية الوصول!", alert=True)
-            
-            await event.answer()
-            
-        except Exception as e:
-            print(f"خطأ في معالجة callback {data}: {e}")
-            await event.answer("❌ حدث خطأ، يرجى المحاولة مرة أخرى", alert=True)
-
-    # معالجة الرسائل النصية
-    async def handle_message(self, event):
-        user_id = event.sender_id
-        message_text = event.message.text if event.message.text else "[رسالة بدون نص]"
-        
-        try:
-            bot_logger.info(f"📨 رسالة جديدة من المستخدم {user_id}: {message_text[:50]}...")
-            
-            # تجاهل الرسائل من القنوات والمجموعات
-            if event.is_channel or event.is_group:
-                bot_logger.debug(f"🔇 تجاهل رسالة من قناة/مجموعة: {user_id}")
-                return
-            
-            # تجاهل الأوامر
-            if event.message.text and event.message.text.startswith('/'):
-                bot_logger.debug(f"⚡ تجاهل أمر: {event.message.text} من {user_id}")
-                return
-                
-            message = event.message.text
-            
-            if not message:
-                bot_logger.debug(f"📝 رسالة فارغة من المستخدم {user_id}")
-                return
-            
-            bot_logger.info(f"🔍 معالجة رسالة من المستخدم {user_id}: {message}")
-            
-            # معالجة العمليات المعلقة
-            if user_id in self.pending_registrations:
-                bot_logger.info(f"📱 معالجة إدخال رقم هاتف من المستخدم {user_id}")
-                await self.handle_phone_input(event, message)
-            elif user_id in self.pending_codes:
-                bot_logger.info(f"🔢 معالجة كود التحقق من المستخدم {user_id}")
-                await self.handle_code_input(event, message)
-            elif user_id in self.pending_2fa:
-                bot_logger.info(f"🔐 معالجة 2FA من المستخدم {user_id}")
-                await self.handle_2fa_input(event, message)
-            elif user_id in self.pending_inputs:
-                bot_logger.info(f"🛡️ معالجة إدخال أدمن من المستخدم {user_id}")
-                await self.handle_admin_input(event, message)
-            elif user_id in self.pending_channel_operations:
-                bot_logger.info(f"📋 معالجة عملية قناة من المستخدم {user_id}")
-                await self.handle_channel_input(event, message)
-            else:
-                bot_logger.info(f"🤷 رسالة غير متوقعة من المستخدم {user_id}: {message}")
-                
-        except Exception as e:
-            bot_logger.error(f"❌ خطأ في معالج الرسائل للمستخدم {user_id}: {e}")
-            try:
-                await event.respond("❌ حدث خطأ في معالجة الرسالة. يرجى المحاولة لاحقاً")
-            except:
-                bot_logger.error("❌ فشل في إرسال رسالة الخطأ للمستخدم")
-
-    # بدء تسجيل المستخدم
-    async def start_registration(self, event):
-        user_id = event.sender_id
-        
-        if is_user_registered(user_id):
-            await event.respond("✅ أنت مسجل بالفعل في النظام!")
-            return
-        
-        await self.safe_edit_or_respond(event, 
-            "📱 أرسل رقم هاتفك مع رمز البلد\n\n"
-            "مثال: +96170400568\n"
-            "أو: +201234567890\n\n"
-            "💡 تأكد من كتابة الرقم صحيحاً"
-        )
-        
-        self.pending_registrations[user_id] = {}
-
-    async def handle_phone_input(self, event, phone):
-        user_id = event.sender_id
-        
-        # التحقق من صحة رقم الهاتف
-        is_valid, error_msg = self.validate_phone_number(phone)
-        if not is_valid:
-            await event.respond(f"❌ {error_msg}\n\nيرجى إرسال رقم صحيح:")
-            return
-        
-        try:
-            # إنشاء جلسة تليجرام جديدة
-            temp_client = TelegramClient(StringSession(), self.api_id, self.api_hash or '')
-            await temp_client.connect()
-            
-            # إرسال كود التحقق
-            result = await temp_client.send_code_request(phone)
-            
-            self.pending_codes[user_id] = {
-                'phone': phone,
-                'phone_code_hash': result.phone_code_hash,
-                'client': temp_client
-            }
-            
-            # حذف من قائمة الانتظار للتسجيل
-            if user_id in self.pending_registrations:
-                del self.pending_registrations[user_id]
-            
-            await event.respond(
-                f"📨 تم إرسال كود التحقق إلى {phone}\n\n"
-                "📥 أرسل الكود المكون من 5 أرقام\n"
-                "⏰ انتبه: الكود صالح لمدة محدودة"
-            )
-            
-        except PhoneNumberInvalidError:
-            await event.respond("❌ رقم الهاتف غير صحيح\nيرجى التأكد من الرقم وإعادة المحاولة")
-        except FloodWaitError as e:
-            time_str = self.format_time_arabic(e.seconds)
-            await event.respond(f"⏳ تم المحاولة كثيراً\n\n🕐 يجب الانتظار: {time_str}")
-        except Exception as e:
-            await event.respond(f"❌ خطأ في إرسال الكود: {str(e)}")
-            if user_id in self.pending_registrations:
-                del self.pending_registrations[user_id]
-
-    def validate_phone_number(self, phone):
-        """تحقق من صحة رقم الهاتف"""
-        if not phone:
-            return False, "لم يتم إدخال رقم هاتف"
-        
-        # إزالة المسافات والرموز غير المرغوبة
-        clean_phone = phone.replace(' ', '').replace('-', '').replace('(', '').replace(')', '')
-        
-        # التحقق من وجود رمز البلد
-        if not clean_phone.startswith('+'):
-            return False, "يجب أن يبدأ الرقم برمز البلد (مثل +96170400568)"
-        
-        # التحقق من الطول
-        if len(clean_phone) < 10 or len(clean_phone) > 15:
-            return False, "طول الرقم غير صحيح (يجب أن يكون بين 10-15 رقماً مع رمز البلد)"
-        
-        # التحقق من أن باقي الأرقام رقمية
-        if not clean_phone[1:].isdigit():
-            return False, "يجب أن يحتوي الرقم على أرقام فقط بعد رمز البلد"
-        
-        return True, ""
-
-    def format_time_arabic(self, seconds):
-        """تنسيق الوقت بالعربية"""
-        if seconds < 60:
-            return f"{seconds} ثانية"
-        elif seconds < 3600:
-            minutes = seconds // 60
-            return f"{minutes} دقيقة"
-        else:
-            hours = seconds // 3600
-            minutes = (seconds % 3600) // 60
-            return f"{hours} ساعة و {minutes} دقيقة"
-
-    async def handle_code_input(self, event, code):
-        user_id = event.sender_id
-        
-        if user_id not in self.pending_codes:
-            await event.respond("❌ لم يتم طلب كود تحقق. ابدأ من جديد.")
-            return
-        
-        pending_data = self.pending_codes[user_id]
-        client = pending_data['client']
-        phone = pending_data['phone']
-        phone_code_hash = pending_data['phone_code_hash']
-        
-        try:
-            # محاولة تسجيل الدخول بالكود
-            signed_in = await client.sign_in(phone, code, phone_code_hash=phone_code_hash)
-            
-            # الحصول على جلسة الـ string
-            session_string = client.session.save()
-            
-            # حفظ المستخدم في قاعدة البيانات
-            user_info = await client.get_me()
-            add_user_to_db(
-                user_id=user_id,
-                username=user_info.username,
-                first_name=user_info.first_name,
-                phone_number=phone,
-                session_string=session_string
-            )
-            
-            await client.disconnect()
-            
-            # تنظيف البيانات المعلقة
-            del self.pending_codes[user_id]
-            
-            await event.respond(
-                "✅ تم تسجيلك بنجاح!\n\n"
-                "🎉 يمكنك الآن استخدام جميع ميزات البوت\n"
-                "⚙️ اضغط على الإعدادات لبدء إعداد قنواتك"
-            )
-            
-            # إعادة عرض القائمة الرئيسية
-            await asyncio.sleep(1)
-            await self.handle_start(event)
-            
-        except SessionPasswordNeededError:
-            # المستخدم يحتاج كلمة مرور التحقق بخطوتين
-            self.pending_2fa[user_id] = pending_data
-            del self.pending_codes[user_id]
-            
-            await event.respond(
-                "🔐 حسابك محمي بالتحقق بخطوتين\n\n"
-                "🔑 أرسل كلمة مرور التحقق بخطوتين"
-            )
-            
-        except PhoneCodeInvalidError:
-            await event.respond(
-                "❌ الكود غير صحيح!\n\n"
-                "💡 تأكد من:\n"
-                "• كتابة الكود كاملاً (5 أرقام)\n"
-                "• عدم انتهاء صلاحية الكود\n"
-                "• عدم وجود مسافات\n\n"
-                "🔄 أرسل الكود مرة أخرى"
-            )
-            
-        except FloodWaitError as e:
-            time_str = self.format_time_arabic(e.seconds)
-            await event.respond(f"⏳ تم المحاولة كثيراً لإدخال الكود\n\n"
-                              f"🕐 يجب الانتظار: {time_str}")
-            
-        except Exception as e:
-            error_msg = str(e).lower()
-            
-            if "expired" in error_msg or "timeout" in error_msg:
-                await event.respond("⏰ انتهت صلاحية الكود!\n\nيرجى بدء عملية التسجيل من جديد")
-                await client.disconnect()
-                del self.pending_codes[user_id]
-            elif "invalid" in error_msg:
-                await event.respond("❌ الكود غير صحيح. يرجى المحاولة مرة أخرى")
-            else:
-                await event.respond(f"❌ خطأ في التحقق من الكود: {str(e)}")
-
-    async def handle_2fa_input(self, event, password):
-        user_id = event.sender_id
-        
-        if user_id not in self.pending_2fa:
-            await event.respond("❌ لم يتم طلب كلمة مرور التحقق بخطوتين")
-            return
-        
-        pending_data = self.pending_2fa[user_id]
-        client = pending_data['client']
-        phone = pending_data['phone']
-        
-        try:
-            # محاولة تسجيل الدخول بكلمة المرور
-            signed_in = await client.sign_in(password=password)
-            
-            # الحصول على جلسة الـ string
-            session_string = client.session.save()
-            
-            # حفظ المستخدم في قاعدة البيانات
-            user_info = await client.get_me()
-            add_user_to_db(
-                user_id=user_id,
-                username=user_info.username,
-                first_name=user_info.first_name,
-                phone_number=phone,
-                session_string=session_string
-            )
-            
-            await client.disconnect()
-            
-            # تنظيف البيانات المعلقة
-            del self.pending_2fa[user_id]
-            
-            await event.respond(
-                "✅ تم تسجيلك بنجاح!\n\n"
-                "🎉 يمكنك الآن استخدام جميع ميزات البوت\n"
-                "⚙️ اضغط على الإعدادات لبدء إعداد قنواتك"
-            )
-            
-            # إعادة عرض القائمة الرئيسية
-            await asyncio.sleep(1)
-            await self.handle_start(event)
-            
-        except FloodWaitError as e:
-            time_str = self.format_time_arabic(e.seconds)
-            await event.respond(f"⏳ تم المحاولة كثيراً لإدخال كلمة المرور\n\n"
-                              f"🕐 يجب الانتظار: {time_str}\n\n"
-                              f"💡 لحماية حسابك من الاختراق")
-            
-        except Exception as e:
-            error_msg = str(e).lower()
-            
-            if "password" in error_msg and "invalid" in error_msg:
-                await event.respond("❌ كلمة مرور التحقق بخطوتين غير صحيحة!\n\n"
-                                  "💡 تأكد من:\n"
-                                  "• كتابة كلمة المرور الصحيحة\n"
-                                  "• عدم وجود مسافات إضافية\n"
-                                  "• أنها نفس كلمة المرور المحفوظة في حسابك\n\n"
-                                  "🔄 يمكنك المحاولة مرة أخرى")
-            else:
-                await event.respond(f"❌ خطأ في التحقق من كلمة المرور: {str(e)}\n\n"
-                                  "يرجى التأكد من صحة كلمة المرور وإعادة المحاولة")
-
-    async def show_help(self, event):
-        help_text = """
-🤖 مساعدة البوت المطور
-
-📱 لتسجيل رقم هاتفك:
-- اضغط على "تسجيل رقم الهاتف"
-- أدخل رقمك مع رمز البلد
-- أدخل كود التحقق المرسل إليك
-
-📺 لإضافة قناة جديدة:
-- اضغط على "إضافة قناة"
-- أرسل ID القناة أو اسم المستخدم
-- ستتم إضافة القناة لقائمة قنواتك
-
-📤 لإضافة مصادر لقناة:
-- اضغط على "أرسل قنوات المصدر"
-- اختر القناة المراد إعداد مصادر لها
-- أرسل قنوات المصدر مفصولة بفاصلة
-
-⚙️ للإعدادات:
-- استخدم زر الإعدادات
-- يمكنك إدارة قنواتك ومصادرها
-- إعادة تشغيل نظام التحويل
-
-✨ الميزات الجديدة:
-- دعم قنوات متعددة
-- إدارة منفصلة لمصادر كل قناة
-- نظام تحويل محسن ومستقر
-        """
-        
-        keyboard = [[Button.inline("🔙 العودة", b"start")]]
-        await self.safe_edit_or_respond(event, help_text, buttons=keyboard)
-
-    async def handle_start_callback(self, event):
-        await self.handle_start(event)
-
-    async def show_user_settings(self, event):
-        """عرض إعدادات المستخدم مع الأزرار الجديدة"""
-        user_id = event.sender_id
-        channels = get_user_channels(user_id)
-        
-        settings_text = "⚙️ إعدادات المستخدم\n\n"
-        settings_text += f"📊 عدد القنوات المضافة: {len(channels)}\n"
-        
-        if channels:
-            active_channels = [ch for ch in channels if ch[3]]  # التي لديها مصادر
-            settings_text += f"🔄 القنوات النشطة: {len(active_channels)}\n"
-        
-        keyboard = [
-            [Button.inline("📺 إضافة قناة", b"add_channel")],
-            [Button.inline("📤 أرسل قنوات المصدر", b"add_sources")],
-            [Button.inline("📋 إدارة القنوات", b"my_channels")],
-            [Button.inline("🔄 إعادة تشغيل التحويل", b"restart_forwarding")],
-            [Button.inline("🔙 القائمة الرئيسية", b"start")]
-        ]
-        
-        await self.safe_edit_or_respond(event, settings_text, buttons=keyboard)
-
-    async def start_add_channel(self, event):
-        """بدء إضافة قناة جديدة"""
-        user_id = event.sender_id
-        
-        self.pending_channel_operations[user_id] = {
-            'action': 'add_channel'
-        }
-        
-        await self.safe_edit_or_respond(event,
-            "📺 إضافة قناة جديدة\n\n"
-            "أرسل معرف القناة أو اسم المستخدم:\n\n"
-            "أمثلة:\n"
-            "• @mychannel\n"
-            "• -1001234567890\n"
-            "• https://t.me/mychannel\n\n"
-            "💡 تأكد أنك مدير في القناة أو لديك صلاحية الإرسال"
-        )
-
-    async def start_add_sources(self, event):
-        """بدء إضافة مصادر لقناة"""
-        user_id = event.sender_id
-        channels = get_user_channels(user_id)
-        
-        if not channels:
-            await self.safe_edit_or_respond(event,
-                "❌ لا توجد قنوات مضافة\n\n"
-                "يجب إضافة قناة أولاً باستخدام زر 'إضافة قناة'",
-                buttons=[[Button.inline("🔙 العودة", b"user_settings")]]
-            )
-            return
-        
-        # عرض قائمة القنوات للاختيار
-        text = "📤 اختر القناة لإضافة مصادر لها:\n\n"
-        keyboard = []
-        
-        for i, (db_id, channel_id, channel_name, current_sources, forward_mode, created_at) in enumerate(channels):
-            display_name = channel_name if channel_name else channel_id
-            sources_count = len([s for s in current_sources.split(',') if s.strip()]) if current_sources else 0
-            
-            text += f"{i+1}. {display_name}\n"
-            text += f"   📊 المصادر الحالية: {sources_count}\n\n"
-            
-            keyboard.append([Button.inline(f"📺 {display_name}", f"select_channel_{channel_id}")])
-        
-        keyboard.append([Button.inline("🔙 العودة", b"user_settings")])
-        
-        await self.safe_edit_or_respond(event, text, buttons=keyboard)
-
-    async def show_channel_details(self, event, channel_id):
-        """عرض تفاصيل قناة معينة"""
-        user_id = event.sender_id
-        channels = get_user_channels(user_id)
-        
-        # البحث عن القناة
-        channel_data = None
-        for ch in channels:
-            if ch[1] == channel_id:  # channel_id is at index 1
-                channel_data = ch
-                break
-        
-        if not channel_data:
-            await event.answer("❌ القناة غير موجودة", alert=True)
-            return
-        
-        db_id, channel_id, channel_name, sources, forward_mode, created_at = channel_data
-        display_name = channel_name if channel_name else channel_id
-        
-        text = f"📺 تفاصيل القناة: {display_name}\n\n"
-        text += f"🆔 المعرف: {channel_id}\n"
-        text += f"📅 تم الإضافة: {created_at[:10] if created_at else 'غير محدد'}\n"
-        
-        # عرض نوع التحويل
-        mode_text = "مع ذكر المصدر" if forward_mode == "with_source" else "بدون ذكر المصدر"
-        text += f"📋 نوع التحويل: {mode_text}\n\n"
-        
-        if sources and sources.strip():
-            sources_list = [s.strip() for s in sources.split(',') if s.strip()]
-            text += f"📤 المصادر ({len(sources_list)}):\n"
-            for i, source in enumerate(sources_list, 1):
-                text += f"{i}. {source}\n"
-        else:
-            text += "❌ لا توجد مصادر مضافة\n"
-        
-        # تحديد حالة التحويل
-        forwarding_status = get_forwarding_status(user_id)
-        if forwarding_status:
-            is_active, last_activity, error_count = forwarding_status
-            status_text = "🟢 نشط" if is_active else "🔴 متوقف"
-            text += f"\n🔄 حالة التحويل: {status_text}\n"
-            if error_count > 0:
-                text += f"⚠️ عدد الأخطاء: {error_count}\n"
-        
-        keyboard = [
-            [Button.inline("✏️ تعديل المصادر", f"edit_sources_{channel_id}")],
-            [Button.inline("➕ إضافة مصدر", f"add_source_{channel_id}"), Button.inline("➖ حذف مصدر", f"remove_source_{channel_id}")],
-            [Button.inline("📋 نوع التحويل", f"forward_mode_{channel_id}")],
-            [Button.inline("🗑️ حذف القناة", f"delete_channel_{channel_id}")],
-            [Button.inline("🔙 العودة", b"add_sources")]
-        ]
-        
-        await self.safe_edit_or_respond(event, text, buttons=keyboard)
-
-    async def start_edit_sources(self, event, channel_id):
-        """بدء تعديل مصادر قناة"""
-        user_id = event.sender_id
-        
-        self.pending_channel_operations[user_id] = {
-            'action': 'edit_sources',
-            'channel_id': channel_id
-        }
-        
-        await self.safe_edit_or_respond(event,
-            "📤 تحديث مصادر القناة\n\n"
-            "أرسل قنوات المصدر الجديدة (مفصولة بفاصلة):\n\n"
-            "أمثلة:\n"
-            "• @source1, @source2, @source3\n"
-            "• -1001111111111, -1002222222222\n"
-            "• @news_channel, https://t.me/updates\n\n"
-            "💡 سيتم استبدال المصادر الحالية بالجديدة"
-        )
-
-    async def start_add_single_source(self, event, channel_id):
-        """بدء إضافة مصدر واحد لقناة"""
-        user_id = event.sender_id
-        
-        self.pending_channel_operations[user_id] = {
-            'action': 'add_single_source',
-            'channel_id': channel_id
-        }
-        
-        await self.safe_edit_or_respond(event,
-            "➕ إضافة مصدر جديد\n\n"
-            "أرسل معرف قناة المصدر الجديدة:\n\n"
-            "أمثلة:\n"
-            "• @news_channel\n"
-            "• -1001111111111\n"
-            "• https://t.me/updates\n\n"
-            "💡 سيتم إضافة هذا المصدر للمصادر الحالية"
-        )
-    
-    async def start_remove_single_source(self, event, channel_id):
-        """بدء حذف مصدر واحد من قناة"""
-        user_id = event.sender_id
-        channels = get_user_channels(user_id)
-        
-        # البحث عن القناة
-        channel_data = None
-        for ch in channels:
-            if ch[1] == channel_id:
-                channel_data = ch
-                break
-        
-        if not channel_data or not channel_data[3]:  # لا توجد مصادر
-            await self.safe_edit_or_respond(event,
-                "❌ لا توجد مصادر لحذفها من هذه القناة\n\n"
-                "يجب إضافة مصادر أولاً",
-                buttons=[[Button.inline("🔙 العودة", f"select_channel_{channel_id}")]]
-            )
-            return
-        
-        sources_list = [s.strip() for s in channel_data[3].split(',') if s.strip()]
-        
-        if not sources_list:
-            await self.safe_edit_or_respond(event,
-                "❌ لا توجد مصادر لحذفها من هذه القناة\n\n"
-                "يجب إضافة مصادر أولاً",
-                buttons=[[Button.inline("🔙 العودة", f"select_channel_{channel_id}")]]
-            )
-            return
-        
-        text = "➖ اختر المصدر المراد حذفه:\n\n"
-        keyboard = []
-        
-        for i, source in enumerate(sources_list, 1):
-            text += f"{i}. {source}\n"
-            keyboard.append([Button.inline(f"🗑️ {source}", f"confirm_remove_source_{channel_id}_{i-1}")])
-        
-        keyboard.append([Button.inline("🔙 العودة", f"select_channel_{channel_id}")])
-        
-        await self.safe_edit_or_respond(event, text, buttons=keyboard)
-
-    async def remove_source_by_index(self, event, channel_id, source_index):
-        """حذف مصدر محدد بالفهرس"""
-        user_id = event.sender_id
-        channels = get_user_channels(user_id)
-        
-        # البحث عن القناة
-        channel_data = None
-        for ch in channels:
-            if ch[1] == channel_id:
-                channel_data = ch
-                break
-        
-        if not channel_data:
-            await event.answer("❌ القناة غير موجودة", alert=True)
-            return
-        
-        sources_list = [s.strip() for s in channel_data[3].split(',') if s.strip()]
-        
-        if source_index >= len(sources_list):
-            await event.answer("❌ المصدر غير موجود", alert=True)
-            return
-        
-        removed_source = sources_list[source_index]
-        sources_list.pop(source_index)
-        
-        # تحديث المصادر
-        new_sources = ", ".join(sources_list)
-        update_channel_sources(user_id, channel_id, new_sources)
-        
-        await event.answer(f"✅ تم حذف المصدر: {removed_source}", alert=True)
-        
-        # إعادة تشغيل نظام التحويل
-        try:
-            await self.message_forwarder.restart_forwarding()
-        except Exception as e:
-            print(f"خطأ في إعادة تشغيل النظام: {e}")
-        
-        # العودة لتفاصيل القناة
-        await self.show_channel_details(event, channel_id)
-
-    def fix_channel_id_format(self, channel_ids_text):
-        """إصلاح تنسيق معرفات القنوات من الشكل العادي إلى الشكل الكامل"""
-        if not channel_ids_text:
-            return channel_ids_text
-        
-        import re
-        
-        # تقسيم المعرفات
-        channel_ids = [id.strip() for id in channel_ids_text.split(',') if id.strip()]
-        fixed_ids = []
-        
-        for channel_id in channel_ids:
-            # تنظيف المعرف من الروابط
-            if 't.me/' in channel_id:
-                channel_id = channel_id.split('/')[-1].replace('@', '')
-                if not channel_id.startswith('@'):
-                    channel_id = '@' + channel_id
-            
-            # إذا كان المعرف رقماً عادياً بدون -100 في البداية
-            if re.match(r'^\d{10,}$', channel_id):
-                # إضافة -100 في البداية
-                fixed_id = f"-100{channel_id}"
-                fixed_ids.append(fixed_id)
-            # إذا كان رقماً يبدأ بـ 1 (بدون ناقص)
-            elif re.match(r'^1\d{12,}$', channel_id):
-                fixed_id = f"-{channel_id}"
-                fixed_ids.append(fixed_id)
-            else:
-                # المعرف صحيح بالفعل أو يحتوي على @
-                fixed_ids.append(channel_id)
-        
-        return ", ".join(fixed_ids)
-
-    async def confirm_delete_channel(self, event, channel_id):
-        """تأكيد حذف القناة"""
-        text = "⚠️ هل أنت متأكد من حذف هذه القناة؟\n\n"
-        text += f"🗑️ سيتم حذف: {channel_id}\n"
-        text += "📤 وجميع مصادرها المرتبطة\n\n"
-        text += "❗ لا يمكن التراجع عن هذا الإجراء"
-        
-        keyboard = [
-            [Button.inline("✅ نعم، احذف", f"confirm_delete_{channel_id}")],
-            [Button.inline("❌ إلغاء", f"select_channel_{channel_id}")]
-        ]
-        
-        await self.safe_edit_or_respond(event, text, buttons=keyboard)
-
-    async def toggle_forward_mode(self, event, channel_id):
-        """تبديل نوع التحويل للقناة"""
-        user_id = event.sender_id
-        channels = get_user_channels(user_id)
-        
-        # البحث عن القناة
-        channel_data = None
-        for ch in channels:
-            if ch[1] == channel_id:
-                channel_data = ch
-                break
-        
-        if not channel_data:
-            await event.answer("❌ القناة غير موجودة", alert=True)
-            return
-        
-        # تبديل نوع التحويل
-        current_mode = channel_data[4]  # forward_mode at index 4
-        new_mode = "without_source" if current_mode == "with_source" else "with_source"
-        
-        try:
-            update_channel_forward_mode(user_id, channel_id, new_mode)
-            
-            mode_text = "بدون ذكر المصدر" if new_mode == "without_source" else "مع ذكر المصدر"
-            await event.answer(f"✅ تم تغيير نوع التحويل إلى: {mode_text}", alert=True)
-            
-            # إعادة تشغيل نظام التحويل
-            try:
-                await self.message_forwarder.restart_forwarding()
-            except Exception as e:
-                print(f"خطأ في إعادة تشغيل النظام: {e}")
-            
-            # إعادة عرض تفاصيل القناة
-            await self.show_channel_details(event, channel_id)
-            
-        except Exception as e:
-            await event.answer(f"❌ خطأ في تغيير نوع التحويل: {str(e)}", alert=True)
-
-    async def delete_channel(self, event, channel_id):
-        """حذف القناة نهائياً"""
-        user_id = event.sender_id
-        
-        try:
-            delete_user_channel(user_id, channel_id)
-            
-            await event.answer("✅ تم حذف القناة بنجاح", alert=True)
-            
-            # إعادة تشغيل نظام التحويل
-            try:
-                await self.message_forwarder.restart_forwarding()
-                await event.respond("🔄 تم تحديث نظام التحويل")
-            except Exception as e:
-                await event.respond(f"⚠️ تم حذف القناة، لكن حدث خطأ في تحديث النظام: {str(e)}")
-            
-            # العودة لقائمة القنوات
-            await self.show_my_channels(event)
-            
-        except Exception as e:
-            await event.answer(f"❌ خطأ في حذف القناة: {str(e)}", alert=True)
-
-    async def handle_channel_input(self, event, message):
-        """معالجة إدخالات إدارة القنوات"""
-        user_id = event.sender_id
-        
-        if user_id not in self.pending_channel_operations:
-            return
-        
-        operation = self.pending_channel_operations[user_id]
-        action = operation['action']
-        
-        try:
-            if action == 'add_channel':
-                # إضافة قناة جديدة
-                channel_id = message.strip()
-                
-                # استخراج معرف القناة من الرابط إذا لزم الأمر
-                if 't.me/' in channel_id:
-                    channel_id = '@' + channel_id.split('/')[-1]
-                
-                # إصلاح تنسيق معرف القناة
-                if not channel_id.startswith('@'):
-                    channel_id = self.fix_channel_id_format(channel_id)
-                
-                # التحقق من صحة المعرف
-                if not (channel_id.startswith('@') or channel_id.startswith('-100')):
-                    await event.respond("❌ تنسيق معرف القناة غير صحيح\n\nيرجى استخدام:\n• @channel_name\n• -1001234567890\n• أو رقم القناة العادي (سيتم إصلاح التنسيق تلقائياً)")
-                    return
-                
-                # إضافة القناة
-                add_user_channel(user_id, channel_id, channel_id, "")
-                
-                await event.respond(f"✅ تم إضافة القناة بنجاح!\n\n📺 القناة: {channel_id}\n\n💡 يمكنك الآن إضافة مصادر لها")
-                
-                # العودة للإعدادات
-                await asyncio.sleep(1)
-                await self.show_user_settings(event)
-                
-            elif action == 'edit_sources':
-                # تحديث مصادر القناة
-                channel_id = operation['channel_id']
-                sources = message.strip()
-                
-                # إصلاح تنسيق معرفات القنوات
-                sources = self.fix_channel_id_format(sources)
-                
-                # تحديث المصادر
-                update_channel_sources(user_id, channel_id, sources)
-                
-                await event.respond(f"✅ تم تحديث مصادر القناة بنجاح!\n\n📺 القناة: {channel_id}\n📤 المصادر: {sources}")
-                
-                # إعادة تشغيل نظام التحويل
-                try:
-                    await self.message_forwarder.restart_forwarding()
-                    
-                    # حساب الإحصائيات
-                    active_sessions = len(self.message_forwarder.clients)
-                    total_sources = sum(len(mapping['sources']) for mapping in self.message_forwarder.forward_mappings.values())
-                    
-                    await event.respond(
-                        f"🔄 تم تحديث نظام التحويل!\n"
-                        f"📊 الجلسات النشطة: {active_sessions}\n"
-                        f"📤 إجمالي القنوات المراقبة: {total_sources}"
-                    )
-                    
-                except Exception as e:
-                    await event.respond(f"⚠️ تم تحديث المصادر، لكن حدث خطأ في نظام التحويل: {str(e)}")
-                
-                # العودة لتفاصيل القناة
-                await asyncio.sleep(2)
-                await self.show_channel_details(event, channel_id)
-                
-            elif action == 'add_single_source':
-                # إضافة مصدر واحد
-                channel_id = operation['channel_id']
-                new_source = message.strip()
-                
-                # إصلاح تنسيق معرف المصدر
-                new_source = self.fix_channel_id_format(new_source) if not new_source.startswith('@') else new_source
-                
-                # الحصول على المصادر الحالية
-                channels = get_user_channels(user_id)
-                current_sources = ""
-                for ch in channels:
-                    if ch[1] == channel_id:
-                        current_sources = ch[3] or ""
-                        break
-                
-                # إضافة المصدر الجديد
-                if current_sources:
-                    new_sources = f"{current_sources}, {new_source}"
-                else:
-                    new_sources = new_source
-                
-                update_channel_sources(user_id, channel_id, new_sources)
-                await event.respond(f"✅ تم إضافة المصدر بنجاح!\n\n📺 القناة: {channel_id}\n📤 المصدر الجديد: {new_source}")
-                
-                # إعادة تشغيل نظام التحويل
-                try:
-                    await self.message_forwarder.restart_forwarding()
-                    await event.respond("🔄 تم تحديث نظام التحويل")
-                except Exception as e:
-                    await event.respond(f"⚠️ تم إضافة المصدر، لكن حدث خطأ في تحديث النظام: {str(e)}")
-                
-                # العودة لتفاصيل القناة
-                await asyncio.sleep(1)
-                await self.show_channel_details(event, channel_id)
-                
-        except Exception as e:
-            await event.respond(f"❌ خطأ: {str(e)}")
-        
-        # تنظيف العملية المعلقة
-        if user_id in self.pending_channel_operations:
-            del self.pending_channel_operations[user_id]
-
-    async def show_my_channels(self, event):
-        """عرض قنوات المستخدم مع إدارة محسنة"""
-        user_id = event.sender_id
-        channels = get_user_channels(user_id)
-        
-        if not channels:
-            message = "📋 لا توجد قنوات مضافة\n\n"
-            message += "💡 استخدم 'إضافة قناة' لإضافة قناة جديدة"
-            
-            keyboard = [
-                [Button.inline("📺 إضافة قناة", b"add_channel")],
-                [Button.inline("🔙 العودة", b"user_settings")]
-            ]
-        else:
-            message = f"📋 قنواتك ({len(channels)}):\n\n"
-            
-            keyboard = []
-            for i, (_, channel_id, channel_name, sources, forward_mode, created_at) in enumerate(channels, 1):
-                display_name = channel_name if channel_name else channel_id
-                sources_count = len([s for s in sources.split(',') if s.strip()]) if sources else 0
-                
-                status_icon = "🟢" if sources_count > 0 else "⚪"
-                message += f"{status_icon} {i}. {display_name}\n"
-                message += f"   📊 المصادر: {sources_count}\n"
-                message += f"   📅 {created_at[:10] if created_at else 'غير محدد'}\n\n"
-                
-                keyboard.append([Button.inline(f"📺 {display_name}", f"select_channel_{channel_id}")])
-            
-            # حالة التحويل العامة
-            forwarding_status = get_forwarding_status(user_id)
-            if forwarding_status:
-                is_active, last_activity, error_count = forwarding_status
-                status_text = "🟢 نشط" if is_active else "🔴 متوقف"
-                message += f"🔄 حالة التحويل: {status_text}\n"
-                if last_activity:
-                    message += f"🕐 آخر نشاط: {last_activity[:16].replace('T', ' ')}\n"
-            
-            keyboard.extend([
-                [Button.inline("📺 إضافة قناة", b"add_channel"), Button.inline("📤 إضافة مصادر", b"add_sources")],
-                [Button.inline("🔄 إعادة تشغيل التحويل", b"restart_forwarding")],
-                [Button.inline("🔙 العودة", b"user_settings")]
-            ])
-        
-        await self.safe_edit_or_respond(event, message, buttons=keyboard)
-
-    async def restart_message_forwarding(self, event):
-        """إعادة تشغيل نظام تحويل الرسائل"""
-        try:
-            await event.answer("🔄 جارٍ إعادة تشغيل نظام التحويل...", alert=True)
-            
-            # إعادة تشغيل النظام
-            await self.message_forwarder.restart_forwarding()
-            
-            # حساب الإحصائيات
-            active_sessions = len(self.message_forwarder.clients)
-            total_mappings = len(self.message_forwarder.forward_mappings)
-            total_sources = sum(len(mapping['sources']) for mapping in self.message_forwarder.forward_mappings.values())
-            
-            result_text = "✅ تم إعادة تشغيل نظام التحويل بنجاح!\n\n"
-            result_text += f"📊 الإحصائيات:\n"
-            result_text += f"👥 الجلسات النشطة: {active_sessions}\n"
-            result_text += f"📺 القنوات المضافة: {total_mappings}\n"
-            result_text += f"📤 قنوات المصدر المراقبة: {total_sources}\n\n"
-            
-            if active_sessions > 0:
-                result_text += "🟢 النظام يعمل بشكل طبيعي"
-            else:
-                result_text += "⚠️ لا توجد جلسات نشطة - تحقق من إعدادات القنوات"
-            
-            await event.respond(result_text)
-            
-        except Exception as e:
-            await event.respond(f"❌ خطأ في إعادة تشغيل النظام: {str(e)}")
-            print(f"خطأ تفصيلي في restart_message_forwarding: {e}")
-
-    # معالجة أوامر الأدمن (نسخ من الكود الأصلي مع التحسينات)
-    async def handle_admin(self, event):
-        user_id = event.sender_id
-        
-        if not is_admin(user_id):
-            await event.respond("⛔ ليس لديك صلاحية الوصول لهذا الأمر")
-            return
-        
-        await self.show_admin_menu(event)
-
-    async def handle_settings(self, event):
-        user_id = event.sender_id
-        
-        if not is_user_registered(user_id):
-            await event.respond("❌ يجب تسجيل رقم هاتفك أولاً\nاستخدم /start للبدء")
-            return
-        
-        await self.show_user_settings(event)
-
-    async def handle_help(self, event):
-        await self.show_help(event)
-
-    async def handle_login(self, event):
-        """تسجيل دخول جديد في حال حذف الجلسة"""
-        user_id = event.sender_id
-        
-        # حذف الجلسة الحالية من قاعدة البيانات
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE users SET session_string = '', is_verified = 0 WHERE user_id = ?", (user_id,))
-        conn.commit()
-        conn.close()
-        
-        await event.respond(
-            "🔄 تم مسح جلستك السابقة بنجاح!\n\n"
-            "📱 الآن يمكنك إعادة تسجيل رقم هاتفك\n"
-            "اضغط على الزر أدناه للبدء:",
-            buttons=[[Button.inline("📱 تسجيل رقم الهاتف", b"register_phone")]]
-        )
-
-    async def show_admin_menu(self, event):
-        keyboard = [
-            [Button.inline("👥 إدارة المستخدمين", b"admin_users"), Button.inline("🚫 إدارة المحظورين", b"admin_bans")],
-            [Button.inline("👑 إدارة VIP", b"admin_vip"), Button.inline("🛡️ إدارة الأدمن", b"admin_admins")],
-            [Button.inline("🤖 إعدادات البوت", b"admin_bot_settings")],
-            [Button.inline("🔄 إحصائيات التحويل", b"admin_forwarding_stats")],
-            [Button.inline("🔙 القائمة الرئيسية", b"start")]
-        ]
-        
-        await self.safe_edit_or_respond(event, "🛡️ لوحة التحكم الإدارية\nاختر العملية المطلوبة:", buttons=keyboard)
-
-    # باقي دوال الأدمن (نسخ من الكود الأصلي)
-    async def handle_admin_callbacks(self, event, data):
-        print(f"Admin callback: {data}")
-        
-        if data == "admin_users":
-            await self.show_user_management(event)
-        elif data == "admin_bans":
-            await self.show_ban_management(event)
-        elif data == "admin_vip":
-            await self.show_vip_management(event)
-        elif data == "admin_admins":
-            await self.show_admin_management(event)
-        elif data == "admin_bot_settings":
-            await self.show_bot_settings(event)
-        elif data == "admin_forwarding_stats":
-            await self.show_forwarding_stats(event)
-        elif data == "admin_toggle_bot":
-            await self.handle_toggle_bot(event)
-        elif data == "admin_bot_message":
-            self.pending_inputs[event.sender_id] = {'action': 'bot_message'}
-            await self.safe_edit_or_respond(event, "📝 أرسل رسالة التوقف الجديدة:")
-        elif data == "admin_add":
-            self.pending_inputs[event.sender_id] = {'action': 'add_admin'}
-            await self.safe_edit_or_respond(event, "➕ أرسل ID المستخدم المراد إضافته كأدمن:")
-        elif data == "admin_remove":
-            self.pending_inputs[event.sender_id] = {'action': 'remove_admin'}
-            await self.safe_edit_or_respond(event, "➖ أرسل ID الأدمن المراد حذفه:")
-        elif data == "admin_list":
-            await self.show_admins_list(event)
-        elif data == "admin_remove_all":
-            remove_all_admins()
-            await event.answer("✅ تم حذف جميع الأدمن عدا المدير الأعلى!", alert=True)
-
-    async def show_forwarding_stats(self, event):
-        """عرض إحصائيات التحويل للأدمن"""
-        try:
-            # إحصائيات نظام التحويل
-            active_sessions = len(self.message_forwarder.clients)
-            total_mappings = len(self.message_forwarder.forward_mappings)
-            total_sources = sum(len(mapping['sources']) for mapping in self.message_forwarder.forward_mappings.values())
-            
-            # إحصائيات قاعدة البيانات
-            conn = get_db_connection()
-            cursor = conn.cursor()
-            
-            cursor.execute("SELECT COUNT(*) FROM user_channels WHERE is_active = 1")
-            total_channels = cursor.fetchone()[0]
-            
-            cursor.execute("SELECT COUNT(*) FROM user_channels WHERE is_active = 1 AND source_channels != ''")
-            active_channels = cursor.fetchone()[0]
-            
-            cursor.execute("SELECT COUNT(DISTINCT user_id) FROM user_channels WHERE is_active = 1")
-            users_with_channels = cursor.fetchone()[0]
-            
-            cursor.execute("SELECT COUNT(*) FROM forwarding_status WHERE is_active = 1")
-            active_forwarding_users = cursor.fetchone()[0]
-            
-            conn.close()
-            
-            stats_text = "📊 إحصائيات نظام التحويل\n\n"
-            stats_text += f"🤖 النظام:\n"
-            stats_text += f"• الجلسات النشطة: {active_sessions}\n"
-            stats_text += f"• مسارات التحويل: {total_mappings}\n"
-            stats_text += f"• قنوات المصدر المراقبة: {total_sources}\n\n"
-            
-            stats_text += f"📺 القنوات:\n"
-            stats_text += f"• إجمالي القنوات: {total_channels}\n"
-            stats_text += f"• القنوات النشطة: {active_channels}\n"
-            stats_text += f"• المستخدمون: {users_with_channels}\n\n"
-            
-            stats_text += f"🔄 التحويل:\n"
-            stats_text += f"• المستخدمون النشطون: {active_forwarding_users}\n"
-            
-            if active_sessions > 0:
-                stats_text += f"\n🟢 النظام يعمل بشكل طبيعي"
-            else:
-                stats_text += f"\n🔴 النظام متوقف أو لا توجد جلسات نشطة"
-            
-            keyboard = [
-                [Button.inline("🔄 إعادة تشغيل النظام", b"admin_restart_forwarding")],
-                [Button.inline("🔙 العودة", b"admin_menu")]
-            ]
-            
-            await self.safe_edit_or_respond(event, stats_text, buttons=keyboard)
-            
-        except Exception as e:
-            await event.respond(f"❌ خطأ في جلب الإحصائيات: {str(e)}")
-
-    # دوال الأدمن الأخرى (نسخ مبسط من الكود الأصلي)
-    async def show_user_management(self, event):
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute("SELECT COUNT(*) FROM users")
-        total_users = cursor.fetchone()[0]
-        
-        cursor.execute("SELECT COUNT(*) FROM users WHERE is_verified = 1")
-        registered_users = cursor.fetchone()[0]
-        
-        cursor.execute("SELECT COUNT(*) FROM vip_users WHERE is_active = 1")
-        vip_users = cursor.fetchone()[0]
-        
-        cursor.execute("SELECT COUNT(*) FROM banned_users WHERE is_active = 1")
-        banned_users = cursor.fetchone()[0]
-        
-        conn.close()
-        
-        stats_text = "📊 إحصائيات المستخدمين\n\n"
-        stats_text += f"👥 إجمالي المستخدمين: {total_users}\n"
-        stats_text += f"✅ المسجلين: {registered_users}\n"
-        stats_text += f"👑 VIP: {vip_users}\n"
-        stats_text += f"🚫 المحظورين: {banned_users}\n"
-        
-        keyboard = [[Button.inline("🔙 العودة", b"admin_menu")]]
-        await self.safe_edit_or_respond(event, stats_text, buttons=keyboard)
-
-    async def show_ban_management(self, event):
-        keyboard = [
-            [Button.inline("🚫 حظر مستخدم بالID", b"ban_user_id"), Button.inline("✅ فك حظر بالID", b"unban_user_id")],
-            [Button.inline("📋 قائمة المحظورين", b"ban_list"), Button.inline("🆓 فك حظر الجميع", b"unban_all")],
-            [Button.inline("🔙 العودة", b"admin_menu")]
-        ]
-        
-        await self.safe_edit_or_respond(event, "🚫 إدارة المحظورين\nاختر العملية المطلوبة:", buttons=keyboard)
-
-    async def show_vip_management(self, event):
-        keyboard = [
-            [Button.inline("👑 إضافة VIP", b"vip_add"), Button.inline("❌ حذف VIP", b"vip_remove")],
-            [Button.inline("📋 قائمة VIP", b"vip_list")],
-            [Button.inline("🔙 العودة", b"admin_menu")]
-        ]
-        
-        await self.safe_edit_or_respond(event, "👑 إدارة العضوية المميزة\nاختر العملية المطلوبة:", buttons=keyboard)
-
-    async def show_admin_management(self, event):
-        if not is_super_admin(event.sender_id):
-            await event.answer("⛔ هذه الميزة للمدير الأعلى فقط!", alert=True)
-            return
-        
-        keyboard = [
-            [Button.inline("➕ إضافة أدمن", b"admin_add"), Button.inline("➖ حذف أدمن", b"admin_remove")],
-            [Button.inline("📋 قائمة الأدمن", b"admin_list"), Button.inline("🗑️ حذف جميع الأدمن", b"admin_remove_all")],
-            [Button.inline("🔙 العودة", b"admin_menu")]
-        ]
-        
-        await self.safe_edit_or_respond(event, "🛡️ إدارة المديرين\nاختر العملية المطلوبة:", buttons=keyboard)
-
-    async def show_bot_settings(self, event):
-        bot_status, status_message = get_bot_status()
-        status_text = "🟢 نشط" if bot_status == "active" else "🔴 متوقف"
-        
-        keyboard = [
-            [Button.inline("🔄 تغيير حالة البوت", b"admin_toggle_bot")],
-            [Button.inline("📝 تعديل رسالة التوقف", b"admin_bot_message")],
-            [Button.inline("🔙 العودة", b"admin_menu")]
-        ]
-        
-        message_text = f"🤖 إعدادات البوت\n\nالحالة الحالية: {status_text}"
-        if status_message:
-            message_text += f"\n\nرسالة التوقف:\n{status_message}"
-        
-        await self.safe_edit_or_respond(event, message_text, buttons=keyboard)
-
-    async def handle_ban_callbacks(self, event, data):
-        if data == "ban_user_id":
-            self.pending_inputs[event.sender_id] = {'action': 'ban_user'}
-            await self.safe_edit_or_respond(event, "🚫 أرسل ID المستخدم المراد حظره:")
-        elif data == "unban_user_id":
-            self.pending_inputs[event.sender_id] = {'action': 'unban_user'}
-            await self.safe_edit_or_respond(event, "✅ أرسل ID المستخدم المراد فك حظره:")
-        elif data == "ban_list":
-            await self.show_banned_users_list(event)
-        elif data == "unban_all":
-            unban_all_users()
-            await event.answer("✅ تم فك حظر جميع المستخدمين!", alert=True)
-
-    async def show_banned_users_list(self, event):
-        banned_users = get_banned_users()
-        
-        if not banned_users:
-            message = "✅ لا يوجد مستخدمون محظورون حالياً"
-        else:
-            message = "🚫 قائمة المحظورين:\n\n"
-            for user in banned_users:
-                user_id, ban_expires, first_name, username = user
-                user_link = f"tg://openmessage?user_id={user_id}"
-                name = first_name or "Unknown"
-                if username:
-                    name += f" (@{username})"
-                
-                message += f"👤 [{name}]({user_link})\n"
-                if ban_expires:
-                    message += f"⏰ ينتهي: {ban_expires[:10]}\n"
-                else:
-                    message += "⏰ دائم\n"
-                message += "\n"
-        
-        keyboard = [[Button.inline("🔙 العودة", b"admin_bans")]]
-        await self.safe_edit_or_respond(event, message, buttons=keyboard, parse_mode='md')
-
-    async def handle_vip_callbacks(self, event, data):
-        if data == "vip_add":
-            self.pending_inputs[event.sender_id] = {'action': 'add_vip'}
-            await self.safe_edit_or_respond(event, "👑 أرسل ID المستخدم وعدد الأيام:\nمثال: 123456789 30")
-        elif data == "vip_remove":
-            self.pending_inputs[event.sender_id] = {'action': 'remove_vip'}
-            await self.safe_edit_or_respond(event, "❌ أرسل ID المستخدم المراد حذفه من VIP:")
-        elif data == "vip_list":
-            await self.show_vip_users_list(event)
-
-    async def show_vip_users_list(self, event):
-        vip_users = get_vip_users()
-        
-        if not vip_users:
-            message = "📋 لا يوجد مستخدمون VIP حالياً"
-        else:
-            message = "👑 قائمة العضوية المميزة:\n\n"
-            for user in vip_users:
-                user_id, end_date, first_name, username = user
-                user_link = f"tg://openmessage?user_id={user_id}"
-                name = first_name or "Unknown"
-                if username:
-                    name += f" (@{username})"
-                
-                end_dt = datetime.fromisoformat(end_date)
-                days_remaining = (end_dt - datetime.now()).days
-                
-                message += f"👤 [{name}]({user_link})\n"
-                message += f"⏰ ينتهي: {end_date[:10]}\n"
-                message += f"📊 الأيام المتبقية: {max(0, days_remaining)} يوم\n\n"
-        
-        keyboard = [[Button.inline("🔙 العودة", b"admin_vip")]]
-        await self.safe_edit_or_respond(event, message, buttons=keyboard, parse_mode='md')
-
-    async def handle_admin_input(self, event, message):
-        user_id = event.sender_id
-        
-        if user_id not in self.pending_inputs:
-            return
-        
-        action = self.pending_inputs[user_id]['action']
-        
-        try:
-            if action == 'ban_user':
-                target_user_id = int(message)
-                ban_user(target_user_id, days=1)
-                await event.respond(f"✅ تم حظر المستخدم {target_user_id} لمدة يوم واحد")
-                
-            elif action == 'unban_user':
-                target_user_id = int(message)
-                unban_user(target_user_id)
-                await event.respond(f"✅ تم فك حظر المستخدم {target_user_id}")
-                
-            elif action == 'add_vip':
-                parts = message.split()
-                if len(parts) != 2:
-                    await event.respond("❌ الرجاء إدخال: USER_ID DAYS\nمثال: 123456789 30")
-                else:
-                    target_user_id = int(parts[0])
-                    days = int(parts[1])
-                    add_vip_user(target_user_id, days)
-                    await event.respond(f"✅ تم إضافة المستخدم {target_user_id} إلى VIP لمدة {days} يوم")
-                    
-            elif action == 'remove_vip':
-                target_user_id = int(message)
-                remove_vip_user(target_user_id)
-                await event.respond(f"✅ تم حذف المستخدم {target_user_id} من VIP")
-                
-            elif action == 'add_admin':
-                target_user_id = int(message)
-                add_admin(target_user_id)
-                await event.respond(f"✅ تم إضافة المستخدم {target_user_id} كأدمن")
-                
-            elif action == 'remove_admin':
-                target_user_id = int(message)
-                if remove_admin(target_user_id):
-                    await event.respond(f"✅ تم حذف المستخدم {target_user_id} من الأدمن")
-                else:
-                    await event.respond("❌ لا يمكن حذف المدير الأعلى")
-                    
-            elif action == 'bot_message':
-                set_bot_status("inactive", message)
-                await event.respond(f"✅ تم تحديث رسالة توقف البوت:\n{message}")
-                
-        except ValueError:
-            await event.respond("❌ الرجاء إدخال قيم صحيحة")
-        except Exception as e:
-            await event.respond(f"❌ خطأ: {str(e)}")
-        
-        if user_id in self.pending_inputs:
-            del self.pending_inputs[user_id]
-
-    async def handle_toggle_bot(self, event):
-        bot_status, _ = get_bot_status()
-        new_status = "inactive" if bot_status == "active" else "active"
-        set_bot_status(new_status)
-        
-        status_text = "🟢 نشط" if new_status == "active" else "🔴 متوقف"
-        await event.answer(f"✅ تم تغيير حالة البوت إلى: {status_text}", alert=True)
-        
-        await self.show_bot_settings(event)
-
-    async def show_admins_list(self, event):
-        admins = get_admins()
-        
-        if not admins:
-            message = "📋 لا يوجد أدمن حالياً"
-        else:
-            message = "🛡️ قائمة المديرين:\n\n"
-            for admin in admins:
-                user_id, permissions, first_name, username = admin
-                user_link = f"tg://openmessage?user_id={user_id}"
-                name = first_name or "Unknown"
-                if username:
-                    name += f" (@{username})"
-                
-                if user_id == 7124431342:
-                    message += f"👑 [{name}]({user_link})\nالصلاحية: مدير أعلى\n\n"
-                else:
-                    message += f"🛡️ [{name}]({user_link})\nالصلاحية: {permissions}\n\n"
-        
-        keyboard = [[Button.inline("🔙 العودة", b"admin_admins")]]
-        await self.safe_edit_or_respond(event, message, buttons=keyboard, parse_mode='md')
-
-async def main():
     try:
-        bot_logger.info("🚀 تشغيل التطبيق الرئيسي...")
-        bot_logger.info(f"🔧 Python version: {asyncio.get_event_loop()}")
-        
-        bot = TelegramBot()
-        bot_logger.info("✅ تم إنشاء كائن البوت بنجاح")
-        
-        await bot.start_bot()
-        
-    except KeyboardInterrupt:
-        bot_logger.info("🛑 تم إيقاف البوت بواسطة المستخدم")
-    except Exception as e:
-        bot_logger.critical(f"💥 خطأ حرج في التطبيق الرئيسي: {e}")
-        print(f"❌ خطأ حرج: {e}")
-        raise
+        perms = json.loads(r[2])
+    except:
+        perms = []
+    kb = []
+    for perm_key, perm_desc in PERMISSIONS_LIST.items():
+        state = "✅" if (perm_key in perms or perms==["*"]) else "❌"
+        kb.append([InlineKeyboardButton(f"{state} {perm_desc}", callback_data=f"adm_perm_toggle:{uid}:{perm_key}")])
+    preset_row = []
+    for p in PRESET_ROLES.keys():
+        preset_row.append(InlineKeyboardButton(p, callback_data=f"adm_preset:{uid}:{p}"))
+    kb.append(preset_row)
+    kb.append([InlineKeyboardButton("سحب كل الصلاحيات (revoke all)", callback_data=f"adm_revoke_all:{uid}")])
+    kb.append([InlineKeyboardButton("عودة", callback_data="panel:admins")])
+    query.edit_message_text(f"صلاحيات الأدمن {uid}:", reply_markup=InlineKeyboardMarkup(kb))
+    query.answer()
+    return True
 
+def admin_permissions_callback(update: Update, context: CallbackContext):
+    query = update.callback_query
+    data = query.data or ""
+    try:
+        if data.startswith("adm_perm_toggle:"):
+            _, uid_str, perm_key = data.split(":",2)
+            uid = int(uid_str)
+            perms = get_admin_permissions(uid)
+            if perm_key in perms:
+                ok, msg = remove_permission_from_admin(uid, perm_key)
+            else:
+                ok, msg = add_permission_to_admin(uid, perm_key)
+            query.answer(msg)
+            admin_panel_callback_adm_view(update, context)
+            return
+        if data.startswith("adm_preset:"):
+            _, uid_str, preset = data.split(":",2)
+            uid = int(uid_str)
+            ok, msg = set_preset_for_admin(uid, preset)
+            query.answer(msg)
+            admin_panel_callback_adm_view(update, context)
+            return
+        if data.startswith("adm_revoke_all:"):
+            uid = int(data.split(":",1)[1])
+            set_admin_permissions(uid, [])
+            query.answer("تمت سحب كل الصلاحيات")
+            admin_panel_callback_adm_view(update, context)
+            return
+    except Exception as e:
+        push_log("ERROR", f"admin_permissions_callback error: {traceback.format_exc()}")
+        query.answer("خطأ داخلي في تعديل الصلاحيات")
+
+def panel_callback(update: Update, context: CallbackContext):
+    query = update.callback_query
+    data = query.data or ""
+    user = query.from_user
+    try:
+        if data == "panel:close":
+            query.edit_message_text("تم الإغلاق.")
+            query.answer()
+            return
+
+        if data == "panel:main":
+            query.edit_message_text("لوحة التحكم - اختر قسم:", reply_markup=build_main_panel())
+            query.answer()
+            return
+
+        if data == "panel:sources":
+            cur = db.cursor()
+            cur.execute("SELECT url, name, enabled FROM sources")
+            rows = cur.fetchall()
+            kb = []
+            for url, name, enabled in rows:
+                label = f"{'✅' if enabled else '❌'} {name}"
+                cb = "src_toggle:" + encode_id(url)
+                kb.append([InlineKeyboardButton(label, callback_data=cb)])
+            kb.append([InlineKeyboardButton("إضافة مصدر جديد", callback_data="src_add")])
+            kb.append([InlineKeyboardButton("تعطيل/تفعيل الكل", callback_data="src_toggle_all")])
+            kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
+            query.edit_message_text("المصادر:", reply_markup=InlineKeyboardMarkup(kb))
+            query.answer()
+            return
+
+        if data.startswith("src_toggle:"):
+            url = decode_id(data.split(":",1)[1])
+            cur = db.cursor()
+            cur.execute("SELECT enabled FROM sources WHERE url = ?", (url,))
+            r = cur.fetchone()
+            if r:
+                set_source_enabled(url, not bool(r[0]))
+                query.answer("تم التبديل")
+            else:
+                query.answer("المصدر غير موجود")
+            panel_callback(update, context)
+            return
+
+        if data == "src_toggle_all":
+            cur = db.cursor()
+            cur.execute("SELECT url, enabled FROM sources")
+            rows = cur.fetchall()
+            any_enabled = any(r[1]==1 for r in rows)
+            for r in rows:
+                set_source_enabled(r[0], not any_enabled)
+            query.answer("تم تبديل حالة كل المصادر")
+            panel_callback(update, context)
+            return
+
+        if data == "src_add":
+            query.answer()
+            query.edit_message_text("أرسل الرابط واسم المصدر مفصول بمسافة (مثال):\nhttps://site/rss.xml اسم الموقع")
+            context.user_data['awaiting_add_source'] = True
+            return
+
+        if data == "panel:channels":
+            rows = list_channels_db()
+            kb = []
+            for chat_id, title, blocked, added_by, added_at in rows:
+                label = f"{chat_id} | {'🔒' if blocked else '🔓'} {title or ''}"
+                enc = encode_id(str(chat_id))
+                kb.append([InlineKeyboardButton(label, callback_data="noop")])
+                kb.append([
+                    InlineKeyboardButton("حظر/إلغاء", callback_data=("ch_block:" + enc if not blocked else "ch_unblock:" + enc)),
+                    InlineKeyboardButton("حذف", callback_data="ch_remove:" + enc)
+                ])
+            kb.append([InlineKeyboardButton("إضافة قناة/جروب يدوي", callback_data="ch_add")])
+            kb.append([InlineKeyboardButton("حظر كل القنوات مؤقتاً", callback_data="ch_block_all")])
+            kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
+            query.edit_message_text("قنوات مضافة:", reply_markup=InlineKeyboardMarkup(kb))
+            query.answer()
+            return
+
+        if data.startswith("ch_block:") or data.startswith("ch_unblock:"):
+            enc = data.split(":",1)[1]
+            chat_id = decode_id(enc)
+            cur = db.cursor()
+            if data.startswith("ch_block:"):
+                cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
+                push_log("INFO", f"Channel blocked via panel: {chat_id}")
+            else:
+                cur.execute("UPDATE channels SET blocked = 0 WHERE chat_id = ?", (chat_id,))
+                push_log("INFO", f"Channel unblocked via panel: {chat_id}")
+            db.commit()
+            panel_callback(update, context)
+            query.answer("تم")
+            return
+
+        if data.startswith("ch_remove:"):
+            chat_id = decode_id(data.split(":",1)[1])
+            remove_channel_db(chat_id)
+            query.answer("تم الحذف")
+            panel_callback(update, context)
+            return
+
+        if data == "ch_add":
+            query.answer()
+            query.edit_message_text("أرسل معرف القناة أو اسم المستخدم (مثال: -1001234567890 أو @channelusername):")
+            context.user_data['awaiting_add_channel'] = True
+            return
+
+        if data == "ch_block_all":
+            cur = db.cursor()
+            cur.execute("UPDATE channels SET blocked = 1")
+            db.commit()
+            push_log("INFO", "All channels blocked via panel")
+            query.answer("تم حظر جميع القنوات مؤقتاً")
+            panel_callback(update, context)
+            return
+
+        if data == "panel:admins":
+            kb_markup = build_admins_panel_buttons()
+            query.edit_message_text("الأدمنز:", reply_markup=kb_markup)
+            query.answer()
+            return
+
+        if data == "adm_add":
+            query.answer()
+            query.edit_message_text("أرسل user_id واسم المستخدم (اختياري) مفصول بمسافة:\nمثال: 123456789 username")
+            context.user_data['awaiting_add_admin'] = True
+            return
+
+        if data.startswith("adm_remove:"):
+            uid = int(data.split(":",1)[1])
+            remove_admin_db(uid)
+            query.answer("تمت إزالة الأدمن")
+            panel_callback(update, context)
+            return
+
+        if data == "panel:settings":
+            st = {
+                "global_enabled": get_setting("global_enabled", True),
+                "download_media": get_setting("download_media", True),
+                "auto_add_channels": get_setting("auto_add_channels", True),
+                "notify_owner": get_setting("notify_owner", True)
+            }
+            kb = []
+            for k, v in st.items():
+                label = ("✅" if v else "❌") + " " + k
+                kb.append([InlineKeyboardButton(label, callback_data="set_setting:" + k)])
+            kb.append([InlineKeyboardButton("تعطيل البوت (stop all posting)", callback_data="set_setting:global_enabled_force_off")])
+            kb.append([InlineKeyboardButton("عودة", callback_data="panel:main")])
+            query.edit_message_text("إعدادات:", reply_markup=InlineKeyboardMarkup(kb))
+            query.answer()
+            return
+
+        if data.startswith("set_setting:"):
+            arg = data.split(":",1)[1]
+            if arg == "global_enabled_force_off":
+                set_setting("global_enabled", False)
+                query.answer("تم إيقاف البوت (global_disabled)")
+                panel_callback(update, context)
+                return
+            cur_val = get_setting(arg, True)
+            set_setting(arg, not cur_val)
+            query.answer("تم التبديل")
+            panel_callback(update, context)
+            return
+
+        if data == "panel:maintenance":
+            mm = get_setting("maintenance_mode", {"on": False, "reason": "", "until": None})
+            kb = [
+                [InlineKeyboardButton(f"{'✅' if mm['on'] else '❌'} Maintenance mode", callback_data="mg_toggle")],
+                [InlineKeyboardButton("ضبط وضع الصيانة (مع سبب ومدة)", callback_data="mg_set")],
+                [InlineKeyboardButton("حظر مؤقت (Temp ban)", callback_data="ban_menu")],
+                [InlineKeyboardButton("رفع حظر (Unban)", callback_data="unban_menu")],
+                [InlineKeyboardButton("تنظيف sent_links (Clean old links)", callback_data="clean_links")],
+                [InlineKeyboardButton("تصدير السجلات (Export Logs)", callback_data="export_logs")],
+                [InlineKeyboardButton("عودة", callback_data="panel:main")]
+            ]
+            query.edit_message_text("أدوات الصيانة:", reply_markup=InlineKeyboardMarkup(kb))
+            query.answer()
+            return
+
+        if data == "mg_toggle":
+            mm = get_setting("maintenance_mode", {"on": False, "reason": "", "until": None})
+            mm['on'] = not mm.get('on', False)
+            if not mm['on']:
+                mm['reason'] = ""
+                mm['until'] = None
+            set_setting("maintenance_mode", mm)
+            query.answer("تم التبديل")
+            panel_callback(update, context)
+            return
+
+        if data == "mg_set":
+            query.answer()
+            query.edit_message_text("أرسل سبب الصيانة ثم مدة بالساعة (مثال):\n`سبب الصيانة | 2`  <- يعني 2 ساعة", parse_mode=ParseMode.MARKDOWN)
+            context.user_data['awaiting_set_maintenance'] = True
+            return
+
+        if data == "ban_menu":
+            kb = [
+                [InlineKeyboardButton("حظر بواسطة user_id", callback_data="ban_by_id")],
+                [InlineKeyboardButton("حظر بواسطة @username", callback_data="ban_by_username")],
+                [InlineKeyboardButton("عودة", callback_data="panel:maintenance")]
+            ]
+            query.edit_message_text("اختر نوع الحظر:", reply_markup=InlineKeyboardMarkup(kb))
+            query.answer()
+            return
+
+        if data == "ban_by_id":
+            query.answer()
+            query.edit_message_text("أرسل: user_id مدة_بالدقائق سبب_اختياري\nمثال: `123456789 60 تسبب بإزعاج`", parse_mode=ParseMode.MARKDOWN)
+            context.user_data['awaiting_ban_by_id'] = True
+            return
+
+        if data == "ban_by_username":
+            query.answer()
+            query.edit_message_text("أرسل: @username مدة_بالدقائق سبب_اختياري\nمثال: `@someuser 1440 سبام`", parse_mode=ParseMode.MARKDOWN)
+            context.user_data['awaiting_ban_by_username'] = True
+            return
+
+        if data == "unban_menu":
+            query.answer()
+            query.edit_message_text("أرسل user_id لرفع الحظر أو اضغط 'قائمة المحظورين' لإظهارهم.", reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("قائمة المحظورين", callback_data="show_bans")],
+                [InlineKeyboardButton("عودة", callback_data="panel:maintenance")]
+            ]))
+            context.user_data['awaiting_unban'] = True
+            return
+
+        if data == "show_bans":
+            cur = db.cursor()
+            cur.execute("SELECT user_id, username, reason, expires_at, banned_at FROM bans")
+            rows = cur.fetchall()
+            if not rows:
+                query.edit_message_text("لا يوجد محظورين.")
+                query.answer()
+                return
+            text = "<b>قائمة المحظورين:</b>\n"
+            for r in rows:
+                text += f"- {r[0]} @{r[1]} | reason: {r[2]} | until: {r[3]} | banned_at: {r[4]}\n"
+            query.edit_message_text(text, parse_mode=ParseMode.HTML)
+            query.answer()
+            return
+
+        if data == "clean_links":
+            query.answer()
+            query.edit_message_text("أرسل عدد الأيام: سيتم حذف روابط أقدم من هذا (مثال: 30)")
+            context.user_data['awaiting_clean_links'] = True
+            return
+
+        if data == "export_logs":
+            cur = db.cursor()
+            cur.execute("SELECT ts, level, message FROM events ORDER BY id DESC LIMIT 200")
+            rows = cur.fetchall()
+            if not rows:
+                query.answer("لا سجلات")
+                return
+            msg = "آخر السجلات:\n"
+            for r in rows[::-1]:
+                msg += f"{r[0]} | {r[1]} | {r[2][:400]}\n"
+            if len(msg) < 4000:
+                bot.send_message(chat_id=user.id, text=msg)
+            else:
+                fname = f"logs_export_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}.txt"
+                with open(fname, "w", encoding="utf-8") as f:
+                    f.write(msg)
+                bot.send_document(chat_id=user.id, document=open(fname, "rb"))
+                try:
+                    os.remove(fname)
+                except:
+                    pass
+            query.answer("تم إرسال السجلات لك بالخاص")
+            return
+
+        query.answer()
+    except Exception as e:
+        push_log("ERROR", f"panel_callback error: {traceback.format_exc()}")
+        query.answer("حدث خطأ داخلي.")
+
+# Register callbacks specific to admin perms before the generic panel handler
+dispatcher.add_handler(CallbackQueryHandler(admin_permissions_callback, pattern=r'^(adm_perm_toggle:|adm_preset:|adm_revoke_all:)'))
+dispatcher.add_handler(CallbackQueryHandler(admin_panel_callback_adm_view, pattern=r'^adm_view:'))
+dispatcher.add_handler(CallbackQueryHandler(panel_callback))
+
+# ---------------------------
+# Message handlers for awaited flows
+# ---------------------------
+def text_message_handler(update: Update, context: CallbackContext):
+    user = update.effective_user
+    if is_banned(user.id):
+        update.message.reply_text("ممنوع من استخدام البوت (محظور).")
+        return
+
+    if context.user_data.get('awaiting_add_source'):
+        text = update.message.text.strip()
+        parts = text.split(maxsplit=1)
+        url = parts[0]
+        name = parts[1] if len(parts) > 1 else url
+        add_source(url, name)
+        update.message.reply_text(f"تمت إضافة المصدر: {name}\n{url}")
+        context.user_data['awaiting_add_source'] = False
+        return
+
+    if context.user_data.get('awaiting_add_channel'):
+        text = update.message.text.strip()
+        try:
+            chat = bot.get_chat(text)
+            add_channel_db(chat.id, chat.title or chat.username or "", user.id)
+            update.message.reply_text(f"تمت إضافة القناة/جروب: {chat.id} - {chat.title or chat.username}")
+            owner_notify(f"Channel added by {user.id} ({user.username}) -> {chat.id}")
+        except Exception as e:
+            update.message.reply_text(f"خطأ بجلب القناة: {e}")
+        context.user_data['awaiting_add_channel'] = False
+        return
+
+    if context.user_data.get('awaiting_add_admin'):
+        text = update.message.text.strip()
+        parts = text.split(maxsplit=1)
+        try:
+            uid = int(parts[0])
+            uname = parts[1] if len(parts) > 1 else ""
+            add_admin_db(uid, uname, ["*"])
+            update.message.reply_text(f"تمت إضافة أدمن: {uid}")
+        except Exception as e:
+            update.message.reply_text(f"خطأ: تأكد من user_id صحيح. {e}")
+        context.user_data['awaiting_add_admin'] = False
+        return
+
+    if context.user_data.get('awaiting_set_maintenance'):
+        text = update.message.text.strip()
+        if '|' in text:
+            reason, hours = [p.strip() for p in text.split('|',1)]
+            try:
+                hrs = float(hours)
+                until = (datetime.utcnow() + timedelta(hours=hrs)).isoformat()
+                mm = {"on": True, "reason": reason, "until": until}
+                set_setting("maintenance_mode", mm)
+                update.message.reply_text(f"تم تفعيل وضع الصيانة حتى {until} UTC مع السبب: {reason}")
+                owner_notify(f"Maintenance ON by {user.id}: {reason} until {until}")
+            except Exception as e:
+                update.message.reply_text("خطأ بالمدة. استخدم ساعات رقمية مثل: 2 أو 0.5")
+        else:
+            update.message.reply_text("اكتب: سبب الصيانة | عدد_الساعات  (مثال: تحديثات | 2)")
+        context.user_data['awaiting_set_maintenance'] = False
+        return
+
+    if context.user_data.get('awaiting_ban_by_id'):
+        text = update.message.text.strip()
+        parts = text.split(maxsplit=2)
+        try:
+            uid = int(parts[0])
+            mins = int(parts[1]) if len(parts) > 1 else 0
+            reason = parts[2] if len(parts) > 2 else ""
+            expires = None
+            if mins > 0:
+                expires = (datetime.utcnow() + timedelta(minutes=mins)).isoformat()
+            ban_user_db(uid, "", reason, expires)
+            update.message.reply_text(f"تم حظر {uid} مدة {mins} دقيقة سبب: {reason}")
+            owner_notify(f"User {uid} banned by {user.id} minutes={mins} reason={reason}")
+        except Exception as e:
+            update.message.reply_text(f"خطأ بصيغة الحظر: {e}")
+        context.user_data['awaiting_ban_by_id'] = False
+        return
+
+    if context.user_data.get('awaiting_ban_by_username'):
+        text = update.message.text.strip()
+        parts = text.split(maxsplit=2)
+        try:
+            uname = parts[0].lstrip("@")
+            mins = int(parts[1]) if len(parts) > 1 else 0
+            reason = parts[2] if len(parts) > 2 else ""
+            try:
+                user_obj = bot.get_chat("@" + uname)
+                uid = user_obj.id
+            except Exception:
+                uid = None
+            expires = None
+            if mins > 0:
+                expires = (datetime.utcnow() + timedelta(minutes=mins)).isoformat()
+            if uid:
+                ban_user_db(uid, uname, reason, expires)
+                update.message.reply_text(f"تم حظر @{uname} ({uid}) مدة {mins} دقيقة سبب: {reason}")
+                owner_notify(f"User @{uname} ({uid}) banned by {user.id} minutes={mins} reason={reason}")
+            else:
+                ban_user_db(0, uname, reason, expires)
+                update.message.reply_text(f"تمت إضافة @{uname} للقائمة (لم نتحصل على ID). سينظر النظام عندما يحاول المستخدم التفاعل.")
+                owner_notify(f"User @{uname} (no id resolved) banned record by {user.id} minutes={mins} reason={reason}")
+        except Exception as e:
+            update.message.reply_text(f"خطأ: {e}")
+        context.user_data['awaiting_ban_by_username'] = False
+        return
+
+    if context.user_data.get('awaiting_clean_links'):
+        text = update.message.text.strip()
+        try:
+            days = int(text)
+            cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
+            cur = db.cursor()
+            cur.execute("DELETE FROM sent_links WHERE posted_at < ?", (cutoff,))
+            deleted = cur.rowcount
+            db.commit()
+            update.message.reply_text(f"تم حذف روابط أقدم من {days} يوم. المحذوف: {deleted}")
+            push_log("INFO", f"Cleaned sent_links older than {days} days. deleted={deleted}")
+        except Exception as e:
+            update.message.reply_text(f"خطأ: {e}")
+        context.user_data['awaiting_clean_links'] = False
+        return
+
+    update.message.reply_text("استعمل /adminpanel للوصول للوحة التحكم.")
+
+dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, text_message_handler))
+
+# --------------------------------
+# my_chat_member to auto-add channel, detect admin promotion
+# --------------------------------
+def my_chat_member(update: Update, context: CallbackContext):
+    try:
+        chat = update.my_chat_member.chat
+        new_status = update.my_chat_member.new_chat_member
+        by_user = update.my_chat_member.from_user
+        push_log("INFO", f"my_chat_member update: {chat.id} status={new_status.status} by {by_user.id}")
+        if get_setting("auto_add_channels", True):
+            add_channel_db(chat.id, chat.title or chat.username or "", by_user.id)
+            if get_setting("notify_owner", True):
+                owner_notify(f"تمت إضافة البوت لقناة/جروب: {chat.id} ({chat.title or chat.username}) by {by_user.id}")
+    except Exception as e:
+        push_log("ERROR", f"my_chat_member error: {traceback.format_exc()}")
+
+dispatcher.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
+
+# ---------------------------
+# Fetch & forward logic
+# ---------------------------
+def fetch_and_forward_once():
+    try:
+        mm = get_setting("maintenance_mode", {"on": False, "reason": "", "until": None})
+        if mm.get("on"):
+            until = mm.get("until")
+            if until:
+                try:
+                    until_dt = datetime.fromisoformat(until)
+                    if datetime.utcnow() >= until_dt:
+                        mm = {"on": False, "reason": "", "until": None}
+                        set_setting("maintenance_mode", mm)
+                        push_log("INFO", "Maintenance expired -> turned off automatically")
+                        owner_notify("Maintenance mode auto-disabled (expired).")
+                    else:
+                        push_log("INFO", "Maintenance active -> skipping fetch")
+                        return
+                except Exception:
+                    push_log("INFO", "Maintenance active (no valid until) -> skipping fetch")
+                    return
+            else:
+                push_log("INFO", "Maintenance active (no until) -> skipping fetch")
+                return
+
+        if not get_setting("global_enabled", True):
+            push_log("INFO", "Global disabled - skipping fetch")
+            return
+
+        sources = get_enabled_sources()
+        channels = [row[0] for row in list_channels_db() if row[2] == 0]  # not blocked
+        if not channels:
+            push_log("INFO", "No target channels configured - skipping fetch")
+            return
+
+        for url, name in sources:
+            try:
+                feed = feedparser.parse(url)
+                entries = feed.entries or []
+                for entry in entries[::-1]:
+                    link = getattr(entry, "link", None) or getattr(entry, "id", None)
+                    if not link:
+                        continue
+                    if link_was_sent(link):
+                        continue
+                    title = getattr(entry, "title", "بدون عنوان")
+                    summary = getattr(entry, "summary", "") or ""
+                    message = f"📰 <b>{title}</b>\n\n{summary[:800]}\n\n🔗 {link}\n\n🗂️ <i>المصدر: {name}</i>"
+                    medias = []
+                    if hasattr(entry, "media_content"):
+                        for m in entry.media_content:
+                            medias.append(m.get("url"))
+                    if hasattr(entry, "links"):
+                        for l in entry.links:
+                            if l.get("rel") == "enclosure" and l.get("href"):
+                                medias.append(l.get("href"))
+
+                    for chat_id in channels:
+                        try:
+                            if medias and get_setting("download_media", True):
+                                sent_any = False
+                                for murl in medias[:2]:
+                                    try:
+                                        r = requests.get(murl, stream=True, timeout=15)
+                                        r.raise_for_status()
+                                        ctype = r.headers.get("Content-Type", "")
+                                        if "image" in ctype:
+                                            bot.send_photo(chat_id=chat_id, photo=r.content, caption=message, parse_mode=ParseMode.HTML)
+                                        else:
+                                            bot.send_document(chat_id=chat_id, document=r.content, filename=murl.split("/")[-1], caption=message, parse_mode=ParseMode.HTML)
+                                        sent_any = True
+                                    except Exception as e:
+                                        push_log("ERROR", f"Media send failed {murl} -> {chat_id}: {e}")
+                                if not sent_any:
+                                    bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.HTML)
+                            else:
+                                bot.send_message(chat_id=chat_id, text=message, parse_mode=ParseMode.HTML)
+                            push_log("INFO", f"Posted new item from {name} to {chat_id}: {title}")
+                        except Exception as e:
+                            push_log("ERROR", f"Failed to post to {chat_id}: {e}")
+                    add_sent_link(link)
+            except Exception as e:
+                push_log("ERROR", f"Failed to process source {url}: {e}")
+    except Exception as e:
+        push_log("ERROR", f"fetch outer error: {traceback.format_exc()}")
+        if get_setting("notify_owner", True):
+            owner_notify(f"<b>fetch error</b>\n<pre>{traceback.format_exc()[:1000]}</pre>")
+
+# ---------------------------
+# Periodic job: expire temp bans, housekeeping
+# ---------------------------
+def expire_checks():
+    try:
+        cur = db.cursor()
+        cur.execute("SELECT user_id, expires_at FROM bans WHERE expires_at IS NOT NULL")
+        rows = cur.fetchall()
+        for uid, expires in rows:
+            try:
+                if expires and datetime.fromisoformat(expires) <= datetime.utcnow():
+                    unban_user_db(uid)
+                    owner_notify(f"تم رفع الحظر المؤقت عن: {uid} (انتهى الوقت)")
+            except Exception as e:
+                push_log("ERROR", f"Expire check error for {uid}: {e}")
+    except Exception as e:
+        push_log("ERROR", f"expire_checks outer error: {traceback.format_exc()}")
+
+# ---------------------------
+# Admin commands for permissions (grant/revoke/set_perms)
+# ---------------------------
+@require_permission("grant_perm")
+def cmd_grant(update: Update, context: CallbackContext):
+    if len(context.args) < 2:
+        update.message.reply_text("استخدام: /grant <user_id> <perm1,perm2,...>")
+        return
+    try:
+        uid = int(context.args[0])
+        perms = ",".join(context.args[1:]).split(",")
+        for p in perms:
+            p = p.strip()
+            if p:
+                add_permission_to_admin(uid, p)
+        update.message.reply_text("تم منح الصلاحيات.")
+    except Exception as e:
+        update.message.reply_text(f"خطأ: {e}")
+
+@require_permission("revoke_perm")
+def cmd_revoke(update: Update, context: CallbackContext):
+    if len(context.args) < 2:
+        update.message.reply_text("استخدام: /revoke <user_id> <perm1,perm2,...>")
+        return
+    try:
+        uid = int(context.args[0])
+        perms = ",".join(context.args[1:]).split(",")
+        for p in perms:
+            p = p.strip()
+            if p:
+                remove_permission_from_admin(uid, p)
+        update.message.reply_text("تم سحب الصلاحيات.")
+    except Exception as e:
+        update.message.reply_text(f"خطأ: {e}")
+
+@require_permission("add_admin")
+def cmd_set_perms(update: Update, context: CallbackContext):
+    if len(context.args) < 2:
+        update.message.reply_text("استخدام: /set_perms <user_id> <perm1,perm2,...> (اكتب * للصلاحيات الكاملة)")
+        return
+    try:
+        uid = int(context.args[0])
+        raw = " ".join(context.args[1:])
+        perms = [p.strip() for p in raw.split(",") if p.strip()]
+        if "*" in perms:
+            perms = ["*"]
+        set_admin_permissions(uid, perms)
+        update.message.reply_text(f"تم تعيين صلاحيات للمستخدم {uid}: {perms}")
+    except Exception as e:
+        update.message.reply_text(f"خطأ: {e}")
+
+dispatcher.add_handler(CommandHandler("grant", cmd_grant))
+dispatcher.add_handler(CommandHandler("revoke", cmd_revoke))
+dispatcher.add_handler(CommandHandler("set_perms", cmd_set_perms))
+
+# ---------------------------
+# Register basic commands & start
+# ---------------------------
+dispatcher.add_handler(CommandHandler("adminpanel", cmd_adminpanel))
+dispatcher.add_handler(CommandHandler("start", lambda u,c: u.message.reply_text("مرحبا! استخدم /adminpanel لإدارة.")))
+dispatcher.add_handler(CommandHandler("status", lambda u,c: u.message.reply_text(
+    f"Channels: {len(list_channels_db())} | Enabled sources: {len(get_enabled_sources())} | Sent links: {count_sent_links()}")))
+dispatcher.add_handler(CommandHandler("help", lambda u,c: u.message.reply_text("Use /adminpanel")))
+
+# scheduler
+scheduler = BackgroundScheduler(timezone=pytz.UTC)
+scheduler.add_job(fetch_and_forward_once, 'interval', seconds=CHECK_INTERVAL_SECONDS, next_run_time=datetime.utcnow())
+scheduler.add_job(expire_checks, 'interval', seconds=60, next_run_time=datetime.utcnow())
+scheduler.start()
+
+push_log("INFO", "Bot v4 started")
+owner_notify("🚀 <b>News Forwarder Bot v4 started</b>")
+
+# ---------------------------
+# Start polling
+# ---------------------------
 if __name__ == "__main__":
-    print("🤖 بدء تشغيل بوت التليغرام...")
-    print("📝 تفعيل نظام تسجيل شامل للأخطاء...")
-    bot_logger.info("🎬 بداية تشغيل البوت")
-    asyncio.run(main())
+    try:
+        updater.start_polling()
+        updater.idle()
+    except KeyboardInterrupt:
+        push_log("INFO", "Stopped by KeyboardInterrupt")
+    except Exception as e:
+        push_log("ERROR", f"Bot crashed: {traceback.format_exc()}")
+        owner_notify(f"<b>Bot crashed</b>\n<pre>{traceback.format_exc()[:1500]}</pre>")
