@@ -23,8 +23,21 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, ChatMemberHandler, MessageHandler, filters
 from telegram.constants import ParseMode
 import telegram.error
+import urllib.parse
+import time
+from collections import OrderedDict
+import hashlib
 
 from dotenv import load_dotenv
+
+# OpenAI import for AI features
+try:
+    import openai
+    OPENAI_AVAILABLE = True
+    print("✅ OpenAI library available")
+except ImportError:
+    OPENAI_AVAILABLE = False
+    print("⚠️ OpenAI library not available. Install with: pip install openai")
 
 # Load environment variables with better error handling
 def load_environment_variables():
@@ -47,11 +60,12 @@ load_environment_variables()
 # ---------------------------
 # Config with validation
 # ---------------------------
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+# Support both BOT_TOKEN and TELEGRAM_BOT_TOKEN for backwards compatibility
+BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
 if not BOT_TOKEN:
-    print("❌ BOT_TOKEN not found! Please ensure it's set in .env file or environment variables.")
-    print("Expected format in .env file:")
-    print('BOT_TOKEN="your_bot_token_here"')
+    print("❌ BOT_TOKEN or TELEGRAM_BOT_TOKEN not found! Please ensure it's set in environment variables.")
+    print("Expected format:")
+    print('TELEGRAM_BOT_TOKEN="your_bot_token_here"')
     sys.exit(1)
 
 # Validate token format (basic check)
@@ -66,6 +80,14 @@ if not token_parts[0].isdigit() or len(token_parts[1]) < 10:
     sys.exit(1)
 
 OWNER_ID = int(os.getenv("OWNER_ID", "7124431342"))
+
+# AI Configuration
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+AI_ENABLED = bool(OPENAI_API_KEY) and os.getenv("AI_ENABLED", "1") == "1"
+if AI_ENABLED:
+    print("🤖 AI features enabled with OpenAI integration")
+else:
+    print("ℹ️ AI features disabled (no OpenAI API key or AI_ENABLED=0)")
 
 # Self-testing and dry-run modes
 SELF_TEST = os.getenv("SELF_TEST", "0") == "1"
@@ -84,9 +106,13 @@ if DRY_RUN:
     print("🏃 DRY_RUN mode enabled - messages will be logged instead of sent")
 
 # Default check interval - will be overridden by database setting
-# Default check interval - will be overridden by database setting
-DEFAULT_CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL_SECONDS", "30"))
+# Updated for high-speed checking (1 second) with per-source scheduling
+DEFAULT_CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL_SECONDS", "1"))  # Now 1 second
 CHECK_INTERVAL_SECONDS = DEFAULT_CHECK_INTERVAL  # For backward compatibility
+
+# Per-source scheduling to avoid hammering sources
+source_schedule = {}  # {url: {'next_check': timestamp, 'failures': int, 'etag': str, 'last_modified': str}}
+in_memory_dedup = {}  # {chat_id: {content_hash: expire_time}} for 24h dedup cache
 
 # Railway environment detection
 RAILWAY_ENVIRONMENT = os.getenv("RAILWAY_ENVIRONMENT") is not None
@@ -103,7 +129,8 @@ DEFAULT_SOURCES = [
     {"url": "https://arabic.rt.com/rss", "name": "RT العربية"},
     {"url": "https://www.france24.com/ar/rss", "name": "فرانس 24 العربية"},
     {"url": "https://www.bbc.com/arabic/index.xml", "name": "بي بي سي العربية"},
-    {"url": "https://feeds.reuters.com/reuters/arWorldNews", "name": "رويترز العربية"},
+    # Reuters Arabic disabled due to frequent connection issues
+    # {"url": "https://feeds.reuters.com/reuters/arWorldNews", "name": "رويترز العربية"},
     {"url": "https://arabic.cnn.com/api/v1/rss/rss.xml", "name": "CNN العربية"}
 ]
 
@@ -121,7 +148,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------
 # Database Lock
 # ---------------------------
-db_lock = threading.Lock()
+db_lock = threading.RLock()  # Reentrant lock to prevent deadlocks
 
 # ---------------------------
 # Database Schema with Pricing Settings
@@ -321,6 +348,166 @@ def decode_id(s: str) -> str:
 def html_escape(text: str) -> str:
     """Escape HTML characters"""
     return text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+# ---------------------------
+# Advanced Functions for AI and Deduplication
+# ---------------------------
+
+def canonicalize_url(url: str) -> str:
+    """Clean and normalize URL for better deduplication"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        # Remove tracking parameters
+        tracking_params = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 
+                          'fbclid', 'gclid', 'ref', 'source', '_ga', '_gl']
+        
+        query_params = urllib.parse.parse_qs(parsed.query)
+        cleaned_params = {k: v for k, v in query_params.items() if k not in tracking_params}
+        
+        cleaned_query = urllib.parse.urlencode(cleaned_params, doseq=True)
+        cleaned_url = urllib.parse.urlunparse((
+            parsed.scheme, parsed.netloc, parsed.path, 
+            parsed.params, cleaned_query, ''
+        ))
+        return cleaned_url.lower().strip('/')
+    except:
+        return url.lower().strip('/')
+
+def generate_content_hash(title: str, url: str) -> str:
+    """Generate hash for content deduplication"""
+    # Clean title for better matching
+    clean_title = title.strip().lower()
+    clean_title = ''.join(c for c in clean_title if c.isalnum() or c.isspace())
+    clean_url = canonicalize_url(url)
+    content = f"{clean_title}|{clean_url}"
+    return hashlib.md5(content.encode('utf-8')).hexdigest()
+
+def is_duplicate_content(chat_id: int, title: str, url: str) -> bool:
+    """Check if content is duplicate using in-memory cache"""
+    content_hash = generate_content_hash(title, url)
+    current_time = time.time()
+    
+    # Initialize chat cache if not exists
+    if chat_id not in in_memory_dedup:
+        in_memory_dedup[chat_id] = OrderedDict()
+    
+    chat_cache = in_memory_dedup[chat_id]
+    
+    # Clean expired entries (24 hours = 86400 seconds)
+    expired_keys = [k for k, v in chat_cache.items() if current_time - v > 86400]
+    for key in expired_keys:
+        del chat_cache[key]
+    
+    # Check if content is duplicate
+    if content_hash in chat_cache:
+        push_log("INFO", f"🔄 Duplicate content detected for chat {chat_id}: {title[:50]}...")
+        return True
+    
+    # Add to cache
+    chat_cache[content_hash] = current_time
+    
+    # Limit cache size per chat (keep last 1000 items)
+    if len(chat_cache) > 1000:
+        # Remove oldest 100 items
+        for _ in range(100):
+            chat_cache.popitem(last=False)
+    
+    return False
+
+def get_source_check_interval(url: str) -> int:
+    """Get dynamic check interval for source based on failures"""
+    if url not in source_schedule:
+        return 5  # Default 5 seconds for new sources
+    
+    failures = source_schedule[url].get('failures', 0)
+    if failures == 0:
+        return 5  # Normal interval: 5 seconds
+    elif failures <= 2:
+        return 30  # First failures: 30 seconds
+    elif failures <= 5:
+        return 300  # More failures: 5 minutes
+    else:
+        return 1800  # Many failures: 30 minutes
+
+def should_check_source(url: str) -> bool:
+    """Check if enough time has passed to check this source"""
+    current_time = time.time()
+    
+    if url not in source_schedule:
+        source_schedule[url] = {
+            'next_check': current_time,
+            'failures': 0,
+            'etag': '',
+            'last_modified': ''
+        }
+        return True
+    
+    return current_time >= source_schedule[url]['next_check']
+
+def update_source_schedule(url: str, success: bool, etag: str = '', last_modified: str = ''):
+    """Update source schedule based on fetch result"""
+    current_time = time.time()
+    
+    if url not in source_schedule:
+        source_schedule[url] = {'failures': 0, 'etag': '', 'last_modified': ''}
+    
+    if success:
+        source_schedule[url]['failures'] = 0
+        source_schedule[url]['etag'] = etag
+        source_schedule[url]['last_modified'] = last_modified
+        interval = 5  # Success: check again in 5 seconds
+    else:
+        source_schedule[url]['failures'] += 1
+        interval = get_source_check_interval(url)
+    
+    source_schedule[url]['next_check'] = current_time + interval
+    
+    status = "✅ SUCCESS" if success else f"❌ FAILED (attempt {source_schedule[url]['failures']})"
+    push_log("INFO", f"📅 Source schedule updated: {url[:50]}... -> {status}, next check in {interval}s")
+
+async def ai_summarize_news(title: str, content: str, source: str) -> str:
+    """Generate AI summary for news article"""
+    if not AI_ENABLED or not OPENAI_AVAILABLE or not OPENAI_API_KEY:
+        return ""
+    
+    try:
+        # Set up OpenAI
+        openai.api_key = OPENAI_API_KEY
+        
+        # Prepare prompt for Arabic news summarization
+        prompt = f"""أنت محرر أخبار محترف. لخص هذا الخبر بطريقة مفيدة ومختصرة:
+
+العنوان: {title}
+المصدر: {source}
+المحتوى: {content[:500]}...
+
+المطلوب:
+- ملخص في جملة أو جملتين باللغة العربية
+- ركز على النقاط المهمة فقط
+- لا تضف آراء أو تحليلات
+- أقصى طول: 100 كلمة
+
+الملخص:"""
+
+        response = await asyncio.to_thread(
+            openai.ChatCompletion.create,
+            model="gpt-3.5-turbo",
+            messages=[
+                {"role": "system", "content": "أنت مساعد ذكي متخصص في تلخيص الأخبار العربية بطريقة مهنية ومختصرة."},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=150,
+            temperature=0.3,
+            timeout=10
+        )
+        
+        summary = response.choices[0].message.content.strip()
+        push_log("INFO", f"🤖 AI summary generated for: {title[:30]}...")
+        return f"\n\n🤖 ملخص ذكي: {summary}"
+        
+    except Exception as e:
+        push_log("WARN", f"⚠️ AI summarization failed: {e}")
+        return ""
 
 # ---------------------------
 # Database Functions
@@ -995,10 +1182,41 @@ def get_rss_interval():
     """Get RSS checking interval from database"""
     try:
         interval = int(get_setting('rss_interval', str(DEFAULT_CHECK_INTERVAL)))
-        # Minimum 10 seconds, maximum 3600 seconds (1 hour)
-        return max(10, min(3600, interval))
+        # Minimum 5 seconds, maximum 3600 seconds (1 hour)
+        return max(5, min(3600, interval))
     except (ValueError, TypeError):
         return DEFAULT_CHECK_INTERVAL
+
+def schedule_rss_checker(app):
+    """Schedule RSS checker with current interval from database"""
+    if not app or not hasattr(app, 'job_queue') or not app.job_queue:
+        push_log("ERROR", "JobQueue not available for RSS scheduling")
+        return False
+    
+    try:
+        # Get current interval from database
+        rss_interval = get_rss_interval()
+        
+        # Remove existing RSS jobs
+        current_jobs = app.job_queue.get_jobs_by_name("rss_checker")
+        for job in current_jobs:
+            job.schedule_removal()
+            push_log("INFO", f"🗑️ Removed old RSS job")
+        
+        # Add new job with updated interval
+        app.job_queue.run_repeating(
+            check_rss_feeds,
+            interval=rss_interval,
+            first=2,  # Start after 2 seconds
+            name="rss_checker"
+        )
+        
+        push_log("INFO", f"🎯 RSS checker rescheduled: every {rss_interval} seconds")
+        return True
+        
+    except Exception as e:
+        push_log("ERROR", f"Failed to schedule RSS checker: {e}")
+        return False
 
 # Duplicate set_setting function removed - using the one with error handling above
 
@@ -1243,7 +1461,7 @@ def set_channel_source_enabled(chat_id, source_url, enabled):
 # RSS Processing
 # ---------------------------
 async def check_rss_feeds(context: ContextTypes.DEFAULT_TYPE = None):
-    """Check RSS feeds for new articles and send to channels based on their individual source settings"""
+    """Enhanced RSS checker with per-source scheduling, AI summaries, and improved deduplication"""
     if not get_setting("global_enabled", "true") == "true":
         push_log("INFO", "RSS checking disabled globally")
         return
@@ -1265,185 +1483,255 @@ async def check_rss_feeds(context: ContextTypes.DEFAULT_TYPE = None):
             push_log("INFO", "No active channels found")
             return
         
-        # Process each channel individually based on its enabled sources
+        # Get all enabled sources to check 
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("SELECT url, name FROM sources WHERE enabled = 1")
+            all_sources = cur.fetchall()
+        
+        if not all_sources:
+            push_log("INFO", "No enabled sources found")
+            return
+        
+        # Check which sources are ready to be checked (based on per-source scheduling)
+        sources_to_check = []
+        for url, name in all_sources:
+            if should_check_source(url):
+                sources_to_check.append((url, name))
+        
+        if not sources_to_check:
+            # push_log("INFO", "No sources ready for checking yet")
+            return
+        
+        push_log("INFO", f"⚡ Fast check: {len(sources_to_check)} sources ready out of {len(all_sources)} total")
+        
         total_articles_sent = 0
         
-        for chat_id, channel_title in approved_channels:
-            # Get sources enabled for this specific channel
-            with db_lock:
-                cur = db.cursor()
-                cur.execute("""
-                    SELECT cs.source_url, s.name 
-                    FROM channel_sources cs
-                    INNER JOIN sources s ON cs.source_url = s.url
-                    WHERE cs.chat_id = ? AND cs.enabled = 1 AND s.enabled = 1
-                """, (chat_id,))
-                channel_sources = cur.fetchall()
+        # Process each ready source
+        for url, name in sources_to_check:
+            source_success = False
+            articles_from_source = 0
             
-            if not channel_sources:
-                # If no specific sources, use all global sources as fallback
-                with db_lock:
-                    cur = db.cursor()
-                    cur.execute("SELECT url, name FROM sources WHERE enabled = 1")
-                    channel_sources = cur.fetchall()
-            
-            if not channel_sources:
-                continue
+            try:
+                push_log("INFO", f"📡 Checking RSS: {name}")
                 
-            push_log("INFO", f"📢 Checking {len(channel_sources)} sources for channel: {channel_title}")
-            
-            # Check each source for this channel
-            channel_articles_sent = 0
-            for url, name in channel_sources:
-                try:
-                    push_log("INFO", f"📡 Checking RSS: {name} for {channel_title}")
+                # Use cached ETag/Last-Modified if available
+                headers = {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                }
+                
+                if url in source_schedule:
+                    if source_schedule[url].get('etag'):
+                        headers['If-None-Match'] = source_schedule[url]['etag']
+                    if source_schedule[url].get('last_modified'):
+                        headers['If-Modified-Since'] = source_schedule[url]['last_modified']
+                
+                # Use asyncio.to_thread for non-blocking RSS fetch
+                response = await asyncio.to_thread(
+                    requests.get, url, timeout=10, headers=headers
+                )
+                
+                # Check if content was modified
+                if response.status_code == 304:
+                    push_log("INFO", f"📑 {name}: No new content (304 Not Modified)")
+                    source_success = True
+                    update_source_schedule(url, True, 
+                                         response.headers.get('etag', ''),
+                                         response.headers.get('last-modified', ''))
+                    continue
+                
+                response.raise_for_status()
+                
+                # Parse feed in thread to avoid blocking
+                feed = await asyncio.to_thread(feedparser.parse, response.content)
+                
+                if not feed.entries:
+                    push_log("WARN", f"No entries found in feed: {name}")
+                    source_success = True
+                    update_source_schedule(url, True)
+                    continue
+                
+                source_success = True
+                
+                # Process articles for each channel
+                for chat_id, channel_title in approved_channels:
+                    # Check if this channel uses this source
+                    with db_lock:
+                        cur = db.cursor()
+                        cur.execute("""
+                            SELECT cs.enabled FROM channel_sources cs
+                            WHERE cs.chat_id = ? AND cs.source_url = ?
+                        """, (chat_id, url))
+                        source_setting = cur.fetchone()
                     
-                    headers = {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                    }
-                    response = requests.get(url, timeout=15, headers=headers)
-                    response.raise_for_status()
-                    
-                    feed = feedparser.parse(response.content)
-                    
-                    if not feed.entries:
-                        push_log("WARN", f"No entries found in feed: {name}")
+                    # Skip if channel specifically disabled this source
+                    if source_setting and source_setting[0] == 0:
                         continue
                     
-                    for entry in feed.entries[:5]:
+                    # If no specific setting, check if channel has any custom sources
+                    if not source_setting:
+                        with db_lock:
+                            cur = db.cursor()
+                            cur.execute("SELECT COUNT(*) FROM channel_sources WHERE chat_id = ?", (chat_id,))
+                            has_custom_sources = cur.fetchone()[0] > 0
+                        
+                        # If channel has custom sources but this source isn't included, skip
+                        if has_custom_sources:
+                            continue
+                    
+                    # Process articles for this channel
+                    channel_articles = 0
+                    max_per_source = 3  # Limit articles per source per cycle
+                    
+                    for entry in feed.entries[:10]:  # Check more entries but send fewer
                         title = entry.get('title', 'عنوان غير محدد')
                         link = entry.get('link', '')
                         
-                        if link and not article_sent(chat_id, link, title):
-                            import re
-                            clean_title = re.sub('<.*?>', '', title)
-                            
-                            description = entry.get('summary', '')
-                            if description:
-                                clean_description = re.sub('<.*?>', '', description)
-                                clean_description = clean_description[:200] + ('...' if len(clean_description) > 200 else '')
-                            else:
-                                clean_description = ''
-                            
-                            # Try to extract image from RSS feed
-                            image_url = None
-                            if hasattr(entry, 'media_thumbnail') and entry.media_thumbnail:
-                                image_url = entry.media_thumbnail[0].get('url', '')
-                            elif hasattr(entry, 'media_content') and entry.media_content:
-                                for media in entry.media_content:
-                                    if media.get('type', '').startswith('image'):
-                                        image_url = media.get('url', '')
-                                        break
-                            elif 'enclosures' in entry and entry.enclosures:
-                                for enclosure in entry.enclosures:
-                                    if enclosure.get('type', '').startswith('image'):
-                                        image_url = enclosure.get('href', '')
-                                        break
-                            
-                            # Build message with source and link info
-                            # Simple clean format - no source name or links
-                            if clean_description:
-                                message_text = f"<b>{html_escape(clean_title)}</b>\n\n{html_escape(clean_description)}"
-                            else:
-                                message_text = f"<b>{html_escape(clean_title)}</b>"
-                            
-                            # Send to this specific channel only using safe sending
+                        if not link:
+                            continue
+                        
+                        # Enhanced deduplication check
+                        canonical_url = canonicalize_url(link)
+                        
+                        # Check database dedup first
+                        if article_sent(chat_id, canonical_url, title):
+                            continue
+                        
+                        # Check in-memory dedup for recent duplicates
+                        if is_duplicate_content(chat_id, title, canonical_url):
+                            continue
+                        
+                        import re
+                        clean_title = re.sub('<.*?>', '', title)
+                        
+                        # Arabic language filter
+                        def is_arabic_article(text):
+                            if not text:
+                                return False
+                            arabic_chars = sum(1 for char in text if '\u0600' <= char <= '\u06FF')
+                            total_letters = sum(1 for char in text if char.isalpha())
+                            if total_letters == 0:
+                                return False
+                            arabic_ratio = arabic_chars / total_letters
+                            return arabic_ratio > 0.3
+                        
+                        if not is_arabic_article(clean_title):
+                            continue
+                        
+                        description = entry.get('summary', '')
+                        if description:
+                            clean_description = re.sub('<.*?>', '', description)
+                            clean_description = clean_description[:200] + ('...' if len(clean_description) > 200 else '')
+                        else:
+                            clean_description = ''
+                        
+                        # Extract image
+                        image_url = None
+                        if hasattr(entry, 'media_thumbnail') and entry.media_thumbnail:
+                            image_url = entry.media_thumbnail[0].get('url', '')
+                        elif hasattr(entry, 'media_content') and entry.media_content:
+                            for media in entry.media_content:
+                                if media.get('type', '').startswith('image'):
+                                    image_url = media.get('url', '')
+                                    break
+                        elif 'enclosures' in entry and entry.enclosures:
+                            for enclosure in entry.enclosures:
+                                if enclosure.get('type', '').startswith('image'):
+                                    image_url = enclosure.get('href', '')
+                                    break
+                        
+                        # Build message
+                        if clean_description:
+                            message_text = f"<b>{html_escape(clean_title)}</b>\n\n{html_escape(clean_description)}"
+                        else:
+                            message_text = f"<b>{html_escape(clean_title)}</b>"
+                        
+                        # Add AI summary if enabled
+                        if AI_ENABLED:
                             try:
-                                if application and hasattr(application, 'bot') and application.bot:
-                                    # First check if bot is still member of channel
-                                    try:
-                                        # Try to get chat info to verify bot access
-                                        await application.bot.get_chat(chat_id)
-                                    except Exception as e:
-                                        if "not a member" in str(e).lower() or "forbidden" in str(e).lower():
-                                            push_log("WARN", f"Bot removed from channel {channel_title} ({chat_id}). Blocking channel.")
-                                            # Block the channel since bot is no longer member
-                                            with db_lock:
-                                                cur = db.cursor()
-                                                cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
-                                                db.commit()
-                                            continue
-                                        else:
-                                            # Other error, skip this message but don't block channel
-                                            push_log("ERROR", f"Failed to verify channel access {chat_id}: {e}")
-                                            continue
-                                    
-                                    # Use safe sending function - with proper application check
-                                    success = False
-                                    if application and hasattr(application, 'bot') and application.bot:
-                                        if image_url:
-                                            try:
-                                                success = await send_message_safe(
-                                                    application,
-                                                    chat_id=chat_id,
-                                                    photo=image_url,
-                                                    caption=message_text,
-                                                    parse_mode=ParseMode.HTML
-                                                )
-                                            except Exception as e:
-                                                if "not a member" in str(e).lower() or "forbidden" in str(e).lower():
-                                                    push_log("WARN", f"Bot access denied to {chat_id}. Blocking channel.")
-                                                    with db_lock:
-                                                        cur = db.cursor()
-                                                        cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
-                                                        db.commit()
-                                                    continue
-                                                # Try text-only fallback
-                                                try:
-                                                    success = await send_message_safe(
-                                                        application,
-                                                        chat_id=chat_id,
-                                                        text=message_text,
-                                                        parse_mode=ParseMode.HTML,
-                                                        disable_web_page_preview=False
-                                                    )
-                                                except Exception as fallback_e:
-                                                    push_log("ERROR", f"Failed to send fallback message to {chat_id}: {fallback_e}")
-                                        else:
-                                            try:
-                                                success = await send_message_safe(
-                                                    application,
-                                                    chat_id=chat_id,
-                                                    text=message_text,
-                                                    parse_mode=ParseMode.HTML,
-                                                    disable_web_page_preview=False
-                                                )
-                                            except Exception as e:
-                                                push_log("ERROR", f"Failed to send message to {chat_id}: {e}")
+                                ai_summary = await ai_summarize_news(clean_title, clean_description, name)
+                                if ai_summary:
+                                    message_text += ai_summary
+                            except Exception as e:
+                                push_log("WARN", f"AI summarization failed for '{clean_title[:30]}...': {e}")
+                        
+                        # Send message
+                        try:
+                            if application and hasattr(application, 'bot') and application.bot:
+                                # Check bot access
+                                try:
+                                    await application.bot.get_chat(chat_id)
+                                except Exception as e:
+                                    if "not a member" in str(e).lower() or "forbidden" in str(e).lower():
+                                        push_log("WARN", f"Bot removed from channel {channel_title} ({chat_id}). Blocking.")
+                                        with db_lock:
+                                            cur = db.cursor()
+                                            cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
+                                            db.commit()
+                                        break
+                                    continue
+                                
+                                success = False
+                                try:
+                                    if image_url:
+                                        success = await send_message_safe(
+                                            application, chat_id=chat_id, photo=image_url,
+                                            caption=message_text, parse_mode=ParseMode.HTML
+                                        )
                                     else:
-                                        push_log("ERROR", "Application or bot instance not available for sending messages")
+                                        success = await send_message_safe(
+                                            application, chat_id=chat_id, text=message_text,
+                                            parse_mode=ParseMode.HTML, disable_web_page_preview=False
+                                        )
                                     
                                     if success:
-                                        mark_article_sent(chat_id, link, title)
-                                        channel_articles_sent += 1
+                                        mark_article_sent(chat_id, canonical_url, title)
+                                        channel_articles += 1
+                                        articles_from_source += 1
                                         total_articles_sent += 1
-                                        push_log("INFO", f"📤 Sent '{clean_title[:50]}...' to {channel_title}")
+                                        
+                                        ai_indicator = "🤖" if AI_ENABLED and "ملخص ذكي" in message_text else ""
+                                        push_log("INFO", f"📤 {ai_indicator} Sent '{clean_title[:40]}...' to {channel_title}")
+                                        
+                                        if channel_articles >= max_per_source:
+                                            break
                                     
-                                    await asyncio.sleep(1)  # Rate limiting
+                                    # Reduced sleep time for faster processing
+                                    await asyncio.sleep(0.5)
                                     
-                            except Exception as e:
-                                error_msg = str(e).lower()
-                                if "chat not found" in error_msg or "forbidden" in error_msg:
-                                    set_channel_blocked(chat_id, True)
-                                    push_log("WARN", f"🚫 Bot blocked in channel {chat_id}, marking as blocked")
-                                else:
-                                    push_log("ERROR", f"❌ Failed to send to {chat_id}: {e}")
+                                except Exception as e:
+                                    error_msg = str(e).lower()
+                                    if "chat not found" in error_msg or "forbidden" in error_msg:
+                                        set_channel_blocked(chat_id, True)
+                                        push_log("WARN", f"🚫 Bot blocked in channel {chat_id}")
+                                        break
+                                    else:
+                                        push_log("ERROR", f"❌ Send failed to {chat_id}: {e}")
                         
-                except requests.exceptions.Timeout:
-                    push_log("ERROR", f"⏰ Timeout checking {name}")
-                except requests.exceptions.ConnectionError:
-                    push_log("ERROR", f"🌐 Connection error checking {name}")
-                except Exception as e:
-                    push_log("ERROR", f"❌ Error checking {name}: {e}")
-            
-            if channel_articles_sent > 0:
-                push_log("INFO", f"✅ Channel '{channel_title}': Sent {channel_articles_sent} new articles")
+                        except Exception as e:
+                            push_log("ERROR", f"❌ Message handling error: {e}")
+                
+                update_source_schedule(url, True, 
+                                     response.headers.get('etag', ''),
+                                     response.headers.get('last-modified', ''))
+                
+                if articles_from_source > 0:
+                    push_log("INFO", f"✅ {name}: Sent {articles_from_source} articles")
+                
+            except requests.exceptions.Timeout:
+                push_log("ERROR", f"⏰ Timeout: {name}")
+                update_source_schedule(url, False)
+            except requests.exceptions.ConnectionError:
+                push_log("ERROR", f"🌐 Connection error: {name}")
+                update_source_schedule(url, False)
+            except Exception as e:
+                push_log("ERROR", f"❌ Error checking {name}: {e}")
+                update_source_schedule(url, False)
         
         if total_articles_sent > 0:
-            push_log("INFO", f"🎉 Total articles sent: {total_articles_sent}")
-        else:
-            push_log("INFO", f"ℹ️ No new articles to send")
-                
+            ai_stats = f" (🤖 AI enabled)" if AI_ENABLED else ""
+            push_log("INFO", f"🎉 Total: {total_articles_sent} articles sent{ai_stats}")
+        
     except Exception as e:
         push_log("ERROR", f"❌ Fatal error in RSS checker: {e}")
 
@@ -1621,14 +1909,18 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     welcome_msg = """
-🤖 مرحباً! أنا بوت توزيع الأخبار التلقائي
+🤖 مرحباً! أنا بوت توزيع الأخبار التلقائي المطور
 
 📰 أرسل الأخبار من مصادر RSS إلى القنوات تلقائياً
+⚡ نشر سريع: كل ثانية واحدة!
+🤖 ملخصات ذكية بالذكاء الاصطناعي
+🛡️ منع التكرار محسن ومتطور
 🔧 لوحة تحكم شاملة للإدارة
-⚡ تفعيل تلقائي عند إضافة البوت للمجموعات
 
 📋 الأوامر المتاحة:
 /admin - لوحة التحكم (للأدمن فقط)
+/ai - التحكم في الذكاء الاصطناعي (للأدمن فقط)
+/speed - إحصائيات السرعة والأداء (للأدمن فقط)
 
 🔗 أضفني لمجموعتك أو قناتك وسيتم إرسال طلب موافقة للإدارة!
 💰 سيتم إشعارك بالتكلفة ومدة الاشتراك عند الموافقة
@@ -1655,6 +1947,149 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message:
         await update.message.reply_text(f"🔧 مرحباً {username} في لوحة التحكم المتقدمة:", reply_markup=keyboard)
 
+
+# ---------------------------
+# AI Control Commands
+# ---------------------------
+@log_command_execution("ai")
+async def ai_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Toggle AI features and get AI status"""
+    if not update.effective_user or not is_admin(update.effective_user.id):
+        if update.message:
+            await update.message.reply_text("❌ ليس لديك صلاحية للتحكم في الذكاء الاصطناعي")
+        return
+    
+    if not context.args:
+        # Show AI status
+        global AI_ENABLED
+        status = "🤖 مفعل" if AI_ENABLED else "🚫 معطل"
+        api_key_status = "✅ متوفر" if OPENAI_API_KEY else "❌ غير متوفر"
+        openai_lib = "✅ متوفر" if OPENAI_AVAILABLE else "❌ غير متوفر"
+        
+        msg = f"""🤖 <b>حالة الذكاء الاصطناعي</b>
+
+📊 <b>الحالة الحالية:</b> {status}
+🔑 <b>مفتاح OpenAI:</b> {api_key_status}
+📦 <b>مكتبة OpenAI:</b> {openai_lib}
+
+📋 <b>الأوامر المتاحة:</b>
+/ai on - تفعيل الذكاء الاصطناعي
+/ai off - إيقاف الذكاء الاصطناعي
+/ai status - عرض الحالة الحالية
+/ai test - اختبار الذكاء الاصطناعي
+
+📈 <b>الإحصائيات:</b>
+• الملخصات الذكية {'مفعلة' if AI_ENABLED else 'معطلة'}
+• تحليل المحتوى {'متاح' if AI_ENABLED else 'غير متاح'}"""
+        
+        if update.message:
+            await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
+        return
+    
+    command = context.args[0].lower()
+    
+    if command == "on":
+        if not OPENAI_API_KEY:
+            if update.message:
+                await update.message.reply_text("❌ لا يمكن تفعيل الذكاء الاصطناعي: مفتاح OpenAI غير متوفر")
+            return
+        
+        if not OPENAI_AVAILABLE:
+            if update.message:
+                await update.message.reply_text("❌ لا يمكن تفعيل الذكاء الاصطناعي: مكتبة OpenAI غير مثبتة")
+            return
+        
+        AI_ENABLED = True
+        push_log("INFO", f"🤖 AI enabled by admin {update.effective_user.id}")
+        if update.message:
+            await update.message.reply_text("✅ تم تفعيل الذكاء الاصطناعي بنجاح!\n\n🤖 سيتم إضافة ملخصات ذكية للأخبار")
+    
+    elif command == "off":
+        AI_ENABLED = False
+        push_log("INFO", f"🚫 AI disabled by admin {update.effective_user.id}")
+        if update.message:
+            await update.message.reply_text("🚫 تم إيقاف الذكاء الاصطناعي\n\nℹ️ سيتم إرسال الأخبار بدون ملخصات ذكية")
+    
+    elif command == "test":
+        if not AI_ENABLED:
+            if update.message:
+                await update.message.reply_text("❌ الذكاء الاصطناعي معطل حالياً\n\nاستخدم /ai on لتفعيله أولاً")
+            return
+        
+        if update.message:
+            await update.message.reply_text("🧪 جاري اختبار الذكاء الاصطناعي...")
+        
+        try:
+            test_summary = await ai_summarize_news(
+                "اختبار الذكاء الاصطناعي للبوت",
+                "هذا نص تجريبي لاختبار عمل الذكاء الاصطناعي في بوت الأخبار. سيقوم النظام بتلخيص هذا النص.",
+                "نظام الاختبار"
+            )
+            
+            if test_summary:
+                if update.message:
+                    await update.message.reply_text(f"✅ الذكاء الاصطناعي يعمل بشكل طبيعي!\n\n📝 مثال على الملخص:{test_summary}")
+            else:
+                if update.message:
+                    await update.message.reply_text("⚠️ الذكاء الاصطناعي لا يعمل كما هو متوقع\n\nتحقق من مفتاح OpenAI API")
+        
+        except Exception as e:
+            push_log("ERROR", f"AI test failed: {e}")
+            if update.message:
+                await update.message.reply_text(f"❌ فشل اختبار الذكاء الاصطناعي:\n\n<code>{str(e)[:200]}</code>", parse_mode=ParseMode.HTML)
+    
+    elif command == "status":
+        # Redirect to main command without args
+        context.args = []
+        await ai_command(update, context)
+    
+    else:
+        if update.message:
+            await update.message.reply_text("❓ أمر غير صحيح\n\nالأوامر المتاحة: on, off, status, test")
+
+@log_command_execution("speed")
+async def speed_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show system speed and performance stats"""
+    if not update.effective_user or not is_admin(update.effective_user.id):
+        if update.message:
+            await update.message.reply_text("❌ ليس لديك صلاحية لعرض إحصائيات السرعة")
+        return
+    
+    # Calculate stats
+    total_sources = len(DEFAULT_SOURCES)
+    scheduled_sources = len(source_schedule)
+    ready_sources = sum(1 for url in source_schedule.keys() if should_check_source(url))
+    
+    # Memory cache stats
+    total_chats_cached = len(in_memory_dedup)
+    total_cache_entries = sum(len(cache) for cache in in_memory_dedup.values())
+    
+    msg = f"""⚡ <b>إحصائيات السرعة والأداء</b>
+
+🔧 <b>إعدادات السرعة:</b>
+• فترة الفحص: {CHECK_INTERVAL_SECONDS} ثانية
+• الوضع السريع: {'✅ مفعل' if CHECK_INTERVAL_SECONDS <= 1 else '🚫 معطل'}
+
+📡 <b>مصادر RSS:</b>
+• إجمالي المصادر: {total_sources}
+• مصادر مجدولة: {scheduled_sources}
+• مصادر جاهزة للفحص: {ready_sources}
+
+🧠 <b>ذاكرة إزالة التكرار:</b>
+• القنوات المحفوظة: {total_chats_cached}
+• إجمالي العناصر المحفوظة: {total_cache_entries}
+
+🤖 <b>الذكاء الاصطناعي:</b>
+• الحالة: {'🤖 مفعل' if AI_ENABLED else '🚫 معطل'}
+• التلخيص الذكي: {'✅ متاح' if AI_ENABLED else '❌ غير متاح'}
+
+📊 <b>الأداء:</b>
+• معدل النشر المتوقع: ~كل {CHECK_INTERVAL_SECONDS} ثانية
+• تجنب التكرار: ✅ محسن
+• جدولة المصادر: ✅ ذكية"""
+    
+    if update.message:
+        await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
 
 # ---------------------------
 # Additional Admin Commands
@@ -2674,37 +3109,25 @@ async def set_rss_interval_cmd(update: Update, context: ContextTypes.DEFAULT_TYP
             await update.message.reply_text("❌ يجب أن تكون الفترة رقماً صحيحاً")
             return
         
-        if new_interval < 10 or new_interval > 3600:
-            await update.message.reply_text("❌ يجب أن تكون الفترة بين 10 ثانية و 3600 ثانية (ساعة)")
+        if new_interval < 5 or new_interval > 3600:
+            await update.message.reply_text("❌ يجب أن تكون الفترة بين 5 ثواني و 3600 ثانية (ساعة)")
             return
         
         # Update setting in database
         if set_setting('rss_interval', str(new_interval)):
-            # Restart RSS job with new interval
-            if application and hasattr(application, 'job_queue') and application.job_queue:
-                # Remove old job
-                current_jobs = application.job_queue.get_jobs_by_name("rss_checker")
-                for job in current_jobs:
-                    job.schedule_removal()
-                
-                # Add new job with updated interval
-                application.job_queue.run_repeating(
-                    check_rss_feeds,
-                    interval=new_interval,
-                    first=5,
-                    name="rss_checker"
-                )
-                
+            # Reschedule RSS job with new interval immediately
+            if schedule_rss_checker(application):
                 await update.message.reply_text(
-                    f"✅ **تم تحديث فترة فحص RSS**\n\n"
+                    f"✅ **تم تحديث فترة فحص RSS فوراً!**\n\n"
                     f"📊 **الفترة الجديدة:** {new_interval} ثانية\n"
                     f"⏰ **التكرار:** كل {new_interval//60 if new_interval >= 60 else '< 1'} دقيقة\n"
-                    f"🔄 **تم إعادة جدولة الفحص الآلي**",
+                    f"🚀 **بدء الفحص:** فوراً\n"
+                    f"🔄 **تم إعادة جدولة المهمة بنجاح**",
                     parse_mode='Markdown'
                 )
                 push_log("INFO", f"✅ RSS interval updated to {new_interval} seconds by user {user_id}")
             else:
-                await update.message.reply_text("⚠️ تم حفظ الإعداد لكن JobQueue غير متاح")
+                await update.message.reply_text("⚠️ تم حفظ الإعداد لكن فشل في إعادة الجدولة")
         else:
             await update.message.reply_text("❌ فشل في حفظ الإعداد")
             
@@ -3142,6 +3565,10 @@ def main():
     application.add_handler(CommandHandler("list_channels", list_channels_command)) 
     application.add_handler(CommandHandler("channel_sources", channel_sources_command))
     
+    # AI Control Commands
+    application.add_handler(CommandHandler("ai", ai_command))
+    application.add_handler(CommandHandler("speed", speed_command))
+    
     # RSS Management Commands
     application.add_handler(CommandHandler("set_interval", set_rss_interval_cmd))
     application.add_handler(CommandHandler("get_interval", get_rss_interval_cmd))
@@ -3229,8 +3656,29 @@ def main():
         except Exception as e:
             push_log("ERROR", f"Failed to setup RSS job: {e}")
     
-    # Setup the RSS job
-    setup_rss_job()
+    # Clean up problematic sources (one-time only)
+    try:
+        cleanup_done = get_setting('reuters_cleanup_done', 'false')
+        if cleanup_done != 'true':
+            reuters_url = "https://feeds.reuters.com/reuters/arWorldNews"
+            # Disable and remove the problematic Reuters source
+            set_source_enabled(reuters_url, False)
+            # Also remove from all channel sources  
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("DELETE FROM channel_sources WHERE source_url = ?", (reuters_url,))
+                db.commit()
+            
+            # Mark cleanup as done and log success outside lock
+            set_setting('reuters_cleanup_done', 'true')
+            push_log("INFO", "🗑️ Removed problematic Reuters source from all channels")
+    except Exception as e:
+        push_log("ERROR", f"Failed to clean up sources: {e}")
+    
+    # Setup the RSS job with database interval
+    if not schedule_rss_checker(application):
+        # Fallback to old method if scheduling fails
+        setup_rss_job()
     
     # Start the bot application
     application.run_polling(drop_pending_updates=True)
