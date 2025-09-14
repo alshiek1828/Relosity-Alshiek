@@ -81,13 +81,23 @@ if not token_parts[0].isdigit() or len(token_parts[1]) < 10:
 
 OWNER_ID = int(os.getenv("OWNER_ID", "7124431342"))
 
-# AI Configuration
+# AI Configuration - Updated to support both OpenAI and Hugging Face
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-AI_ENABLED = bool(OPENAI_API_KEY) and os.getenv("AI_ENABLED", "1") == "1"
-if AI_ENABLED:
+HUGGINGFACE_API_KEY = os.getenv("HUGGINGFACE_API_KEY")
+
+# Use Hugging Face if available, otherwise fallback to OpenAI
+if HUGGINGFACE_API_KEY and os.getenv("AI_ENABLED", "1") == "1":
+    AI_ENABLED = True
+    AI_PROVIDER = "huggingface"
+    print("🤖 AI features enabled with Hugging Face integration")
+elif OPENAI_API_KEY and os.getenv("AI_ENABLED", "1") == "1":
+    AI_ENABLED = True
+    AI_PROVIDER = "openai"
     print("🤖 AI features enabled with OpenAI integration")
 else:
-    print("ℹ️ AI features disabled (no OpenAI API key or AI_ENABLED=0)")
+    AI_ENABLED = False
+    AI_PROVIDER = None
+    print("ℹ️ AI features disabled (no API key or AI_ENABLED=0)")
 
 # Self-testing and dry-run modes
 SELF_TEST = os.getenv("SELF_TEST", "0") == "1"
@@ -121,18 +131,95 @@ if RAILWAY_ENVIRONMENT:
 else:
     print("💻 Running locally - Development mode")
 
-# Updated RSS feeds with working URLs (January 2025)
+# Enhanced news sources with RSS and direct scraping (January 2025)
 DEFAULT_SOURCES = [
-    {"url": "https://aljazeera.com/xml/rss/all.xml", "name": "الجزيرة"},
-    {"url": "https://www.skynewsarabia.com/rss.xml", "name": "سكاي نيوز العربية"},
-    {"url": "https://www.alaraby.co.uk/feed", "name": "العربي الجديد"},
-    {"url": "https://arabic.rt.com/rss", "name": "RT العربية"},
-    {"url": "https://www.france24.com/ar/rss", "name": "فرانس 24 العربية"},
-    {"url": "https://www.bbc.com/arabic/index.xml", "name": "بي بي سي العربية"},
-    # Reuters Arabic disabled due to frequent connection issues
-    # {"url": "https://feeds.reuters.com/reuters/arWorldNews", "name": "رويترز العربية"},
-    {"url": "https://arabic.cnn.com/api/v1/rss/rss.xml", "name": "CNN العربية"}
+    # RSS Sources (traditional)
+    {"url": "https://aljazeera.com/xml/rss/all.xml", "name": "الجزيرة", "type": "rss"},
+    {"url": "https://www.skynewsarabia.com/rss.xml", "name": "سكاي نيوز العربية", "type": "rss"},
+    {"url": "https://www.alaraby.co.uk/feed", "name": "العربي الجديد", "type": "rss"},
+    {"url": "https://arabic.rt.com/rss", "name": "RT العربية", "type": "rss"},
+    {"url": "https://www.france24.com/ar/rss", "name": "فرانس 24 العربية", "type": "rss"},
+    {"url": "https://www.bbc.com/arabic/index.xml", "name": "بي بي سي العربية", "type": "rss"},
+    {"url": "https://arabic.cnn.com/api/v1/rss/rss.xml", "name": "CNN العربية", "type": "rss"},
+    
+    # Direct scraping sources for faster updates
+    {"url": "https://aawsat.com", "name": "الشرق الأوسط", "type": "scrape", "selector": ".article-title"},
+    {"url": "https://www.youm7.com", "name": "اليوم السابع", "type": "scrape", "selector": ".lts-title"},
+    {"url": "https://www.masrawy.com", "name": "مصراوي", "type": "scrape", "selector": ".article-title"},
+    {"url": "https://www.alhurra.com/arabic", "name": "الحرة", "type": "scrape", "selector": ".title"},
+    {"url": "https://arabi21.com", "name": "عربي 21", "type": "scrape", "selector": ".post-title"},
+    {"url": "https://www.mc-doualiya.com/arabe", "name": "مونت كارلو", "type": "scrape", "selector": ".article-title"},
+    
+    # Fast API sources (if available)
+    {"url": "https://newsapi.org/v2/top-headlines?country=eg&apiKey=", "name": "أخبار مصر API", "type": "api"},
+    {"url": "https://newsapi.org/v2/top-headlines?country=sa&apiKey=", "name": "أخبار السعودية API", "type": "api"},
 ]
+
+# Web scraping function for direct news sites
+async def scrape_news_site(url: str, name: str, selector: str = ".title") -> list:
+    """Scrape news directly from website for faster updates"""
+    try:
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'ar,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate',
+            'Connection': 'keep-alive',
+        }
+        
+        response = await asyncio.to_thread(
+            requests.get, url, headers=headers, timeout=10
+        )
+        
+        if response.status_code != 200:
+            return []
+        
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(response.content, 'html.parser')
+        
+        articles = []
+        # Find articles using CSS selectors
+        title_elements = soup.select(selector)[:10]  # Get first 10 articles
+        
+        for element in title_elements:
+            title = element.get_text(strip=True)
+            link = element.get('href') or (element.find('a') and element.find('a').get('href'))
+            
+            if title and link:
+                # Make sure link is absolute
+                if link.startswith('/'):
+                    from urllib.parse import urljoin
+                    link = urljoin(url, link)
+                
+                # Check if it's Arabic content
+                if is_arabic_content(title):
+                    articles.append({
+                        'title': title,
+                        'link': link,
+                        'summary': '',  # Will be filled later if needed
+                        'source': name
+                    })
+        
+        push_log("INFO", f"🕷️ Scraped {len(articles)} articles from {name}")
+        return articles
+        
+    except Exception as e:
+        push_log("WARN", f"⚠️ Scraping failed for {name}: {e}")
+        return []
+
+def is_arabic_content(text: str) -> bool:
+    """Check if text contains significant Arabic content"""
+    if not text:
+        return False
+    
+    arabic_chars = sum(1 for char in text if '\u0600' <= char <= '\u06FF')
+    total_letters = sum(1 for char in text if char.isalpha())
+    
+    if total_letters == 0:
+        return False
+    
+    arabic_ratio = arabic_chars / total_letters
+    return arabic_ratio > 0.4  # At least 40% Arabic characters
 
 # ---------------------------
 # Logging
@@ -266,6 +353,14 @@ def init_db():
             PRIMARY KEY (chat_id, source_url),
             FOREIGN KEY (chat_id) REFERENCES channels (chat_id) ON DELETE CASCADE,
             FOREIGN KEY (source_url) REFERENCES sources (url) ON DELETE CASCADE
+        )""",
+        
+        """CREATE TABLE IF NOT EXISTS article_summaries (
+            url TEXT PRIMARY KEY,
+            summary TEXT NOT NULL,
+            created_at TEXT DEFAULT (datetime('now')),
+            source_name TEXT,
+            title TEXT
         )"""
     ]
     
@@ -354,24 +449,37 @@ def html_escape(text: str) -> str:
 # ---------------------------
 
 def canonicalize_url(url: str) -> str:
-    """Clean and normalize URL for better deduplication"""
+    """Enhanced URL canonicalization for better cache hit rates"""
     try:
-        parsed = urllib.parse.urlparse(url)
-        # Remove tracking parameters
-        tracking_params = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 
-                          'fbclid', 'gclid', 'ref', 'source', '_ga', '_gl']
+        # Decode URL encoding first
+        url = urllib.parse.unquote(url)
+        parsed = urllib.parse.urlparse(url.lower())
+        
+        # Comprehensive tracking parameter removal
+        tracking_params = [
+            'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 
+            'fbclid', 'gclid', 'ref', 'source', '_ga', '_gl', 'campaign', 'share',
+            'soc_src', 'soc_trk', 'icid', 'ocid', 'link_id', 'click_id',
+            'at_medium', 'at_campaign', 'at_custom1', 'at_custom2'
+        ]
         
         query_params = urllib.parse.parse_qs(parsed.query)
         cleaned_params = {k: v for k, v in query_params.items() if k not in tracking_params}
         
+        # Normalize path (remove trailing slash, clean duplicates)
+        path = parsed.path.rstrip('/') or '/'
+        path = '/'.join(filter(None, path.split('/')))  # Remove empty segments
+        if path and not path.startswith('/'):
+            path = '/' + path
+        
         cleaned_query = urllib.parse.urlencode(cleaned_params, doseq=True)
         cleaned_url = urllib.parse.urlunparse((
-            parsed.scheme, parsed.netloc, parsed.path, 
-            parsed.params, cleaned_query, ''
+            parsed.scheme or 'https', parsed.netloc, path, 
+            '', cleaned_query, ''  # Remove params and fragment
         ))
-        return cleaned_url.lower().strip('/')
+        return cleaned_url.lower()
     except:
-        return url.lower().strip('/')
+        return url.lower().split('?')[0].split('#')[0].rstrip('/')
 
 def generate_content_hash(title: str, url: str) -> str:
     """Generate hash for content deduplication"""
@@ -415,19 +523,19 @@ def is_duplicate_content(chat_id: int, title: str, url: str) -> bool:
     return False
 
 def get_source_check_interval(url: str) -> int:
-    """Get dynamic check interval for source based on failures"""
+    """Get conservative check interval for source based on failures"""
     if url not in source_schedule:
-        return 5  # Default 5 seconds for new sources
+        return 30  # Default 30 seconds for new sources (more conservative)
     
     failures = source_schedule[url].get('failures', 0)
     if failures == 0:
-        return 5  # Normal interval: 5 seconds
+        return 20  # Normal interval: 20 seconds
     elif failures <= 2:
-        return 30  # First failures: 30 seconds
+        return 120  # First failures: 2 minutes (increased)
     elif failures <= 5:
-        return 300  # More failures: 5 minutes
+        return 900  # More failures: 15 minutes (increased)
     else:
-        return 1800  # Many failures: 30 minutes
+        return 3600  # Many failures: 1 hour (increased)
 
 def should_check_source(url: str) -> bool:
     """Check if enough time has passed to check this source"""
@@ -455,7 +563,7 @@ def update_source_schedule(url: str, success: bool, etag: str = '', last_modifie
         source_schedule[url]['failures'] = 0
         source_schedule[url]['etag'] = etag
         source_schedule[url]['last_modified'] = last_modified
-        interval = 5  # Success: check again in 5 seconds
+        interval = 20  # Success: check again in 20 seconds (more conservative)
     else:
         source_schedule[url]['failures'] += 1
         interval = get_source_check_interval(url)
@@ -465,45 +573,199 @@ def update_source_schedule(url: str, success: bool, etag: str = '', last_modifie
     status = "✅ SUCCESS" if success else f"❌ FAILED (attempt {source_schedule[url]['failures']})"
     push_log("INFO", f"📅 Source schedule updated: {url[:50]}... -> {status}, next check in {interval}s")
 
-async def ai_summarize_news(title: str, content: str, source: str) -> str:
-    """Generate AI summary for news article"""
-    if not AI_ENABLED or not OPENAI_AVAILABLE or not OPENAI_API_KEY:
+# AI summary cache functions
+def get_cached_summary(url: str) -> str:
+    """Get cached AI summary for an article URL"""
+    try:
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("SELECT summary FROM article_summaries WHERE url = ?", (url,))
+            result = cur.fetchone()
+            return result[0] if result else ""
+    except Exception as e:
+        push_log("WARN", f"Failed to get cached summary: {e}")
+        return ""
+
+def cache_summary(url: str, summary: str, source_name: str, title: str):
+    """Cache AI summary for future use"""
+    try:
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("""
+                INSERT OR REPLACE INTO article_summaries (url, summary, source_name, title)
+                VALUES (?, ?, ?, ?)
+            """, (url, summary, source_name, title))
+            
+            # Keep only last 1000 summaries
+            cur.execute("""
+                DELETE FROM article_summaries 
+                WHERE url NOT IN (
+                    SELECT url FROM article_summaries 
+                    ORDER BY created_at DESC LIMIT 1000
+                )
+            """)
+            db.commit()
+    except Exception as e:
+        push_log("WARN", f"Failed to cache summary: {e}")
+
+# Enhanced Telegram rate limiting with per-chat queues
+telegram_global_semaphore = asyncio.Semaphore(10)  # Reduced global concurrency
+chat_rate_limits = {}  # Per-chat rate limiting
+
+async def telegram_rate_limit(chat_id: int = None):
+    """Enhanced rate limiting with per-chat queues and global throttling"""
+    async with telegram_global_semaphore:
+        current_time = time.time()
+        
+        # Per-chat rate limiting
+        if chat_id:
+            if chat_id not in chat_rate_limits:
+                chat_rate_limits[chat_id] = {'last_call': 0, 'semaphore': asyncio.Semaphore(1)}
+            
+            async with chat_rate_limits[chat_id]['semaphore']:
+                # Ensure minimum 0.1 seconds between calls to the same chat
+                time_diff = current_time - chat_rate_limits[chat_id]['last_call']
+                if time_diff < 0.1:
+                    await asyncio.sleep(0.1 - time_diff)
+                chat_rate_limits[chat_id]['last_call'] = time.time()
+        
+        # Global rate limiting (minimum 0.03 seconds between any calls)
+        if hasattr(telegram_rate_limit, 'global_last_call'):
+            time_diff = current_time - telegram_rate_limit.global_last_call
+            if time_diff < 0.03:
+                await asyncio.sleep(0.03 - time_diff)
+        
+        telegram_rate_limit.global_last_call = time.time()
+
+async def ai_summarize_news(title: str, content: str, source: str, url: str = "") -> str:
+    """Enhanced AI summary with caching and better Arabic models"""
+    if not AI_ENABLED:
+        return ""
+    
+    # Check cache first
+    if url:
+        cached = get_cached_summary(url)
+        if cached:
+            push_log("INFO", f"🧠 Using cached summary for: {title[:30]}...")
+            return cached
+    
+    # Skip AI for very short content
+    if len(content) < 100:
         return ""
     
     try:
-        # Set up OpenAI
-        openai.api_key = OPENAI_API_KEY
-        
-        # Prepare prompt for Arabic news summarization
-        prompt = f"""أنت محرر أخبار محترف. لخص هذا الخبر بطريقة مفيدة ومختصرة:
+        # Enhanced prompt for better Arabic summarization
+        prompt = f"""أنت محرر أخبار عربي محترف متخصص في التلخيص. اكتب ملخصاً مفيداً ومختصراً:
 
 العنوان: {title}
 المصدر: {source}
-المحتوى: {content[:500]}...
+المحتوى: {content[:800]}
 
 المطلوب:
-- ملخص في جملة أو جملتين باللغة العربية
-- ركز على النقاط المهمة فقط
-- لا تضف آراء أو تحليلات
-- أقصى طول: 100 كلمة
+- ملخص في جملتين أو ثلاث جمل باللغة العربية الفصحى
+- ركز على الحقائق والمعلومات المهمة فقط
+- لا تكرر العنوان
+- أقصى طول: 120 كلمة
 
 الملخص:"""
 
-        response = await asyncio.to_thread(
-            openai.ChatCompletion.create,
-            model="gpt-3.5-turbo",
-            messages=[
-                {"role": "system", "content": "أنت مساعد ذكي متخصص في تلخيص الأخبار العربية بطريقة مهنية ومختصرة."},
-                {"role": "user", "content": prompt}
-            ],
-            max_tokens=150,
-            temperature=0.3,
-            timeout=10
-        )
+        summary_result = ""
         
-        summary = response.choices[0].message.content.strip()
-        push_log("INFO", f"🤖 AI summary generated for: {title[:30]}...")
-        return f"\n\n🤖 ملخص ذكي: {summary}"
+        if AI_PROVIDER == "huggingface":
+            # Use only one proven Arabic generative model with timeout protection
+            model = "UBC-NLP/AraT5-base"  # Only viable Arabic generative model
+            try:
+                api_url = f"https://api-inference.huggingface.co/models/{model}"
+                headers = {"Authorization": f"Bearer {HUGGINGFACE_API_KEY}"}
+                payload = {
+                    "inputs": prompt, 
+                    "parameters": {
+                        "max_new_tokens": 100, 
+                        "temperature": 0.3,
+                        "do_sample": True,
+                        "top_p": 0.8
+                    }
+                }
+                
+                response = await asyncio.to_thread(
+                    requests.post, api_url, headers=headers, json=payload, timeout=6  # Reduced timeout
+                )
+                
+                if response.status_code == 200:
+                    result = response.json()
+                    if isinstance(result, list) and len(result) > 0:
+                        summary = result[0].get("generated_text", "").strip()
+                        if summary and len(summary) > 20:
+                            # Clean and format the summary
+                            summary = summary.replace(prompt, "").strip()
+                            summary = summary.replace("الملخص:", "").strip()
+                            
+                            # Remove unwanted patterns
+                            import re
+                            summary = re.sub(r'^[:\-\s]+', '', summary)
+                            summary = re.sub(r'\.{3,}', '...', summary)
+                            
+                            if summary and len(summary) > 15:
+                                summary_result = f"\n\n🤖 ملخص ذكي: {summary[:150]}"
+                                push_log("INFO", f"🤖 HF AI summary: {title[:30]}...")
+                
+            except Exception as model_error:
+                push_log("WARN", f"⚠️ HF AraT5 model failed: {model_error}")
+                # Fall through to fallback without retrying other models
+        
+        elif AI_PROVIDER == "openai" and OPENAI_AVAILABLE:
+            try:
+                client = openai.OpenAI(api_key=OPENAI_API_KEY)
+                
+                response = await asyncio.to_thread(
+                    client.chat.completions.create,
+                    model="gpt-3.5-turbo",
+                    messages=[
+                        {"role": "system", "content": "أنت محرر أخبار عربي محترف. تلخص الأخبار بشكل دقيق ومختصر باللغة العربية الفصحى."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    max_tokens=120,
+                    temperature=0.2,
+                    timeout=8
+                )
+                
+                summary = response.choices[0].message.content.strip()
+                if summary:
+                    summary_result = f"\n\n🤖 ملخص ذكي: {summary}"
+                    push_log("INFO", f"🤖 OpenAI summary generated: {title[:30]}...")
+                    
+            except Exception as e:
+                push_log("WARN", f"⚠️ OpenAI summarization failed: {e}")
+        
+        # Fallback to intelligent text extraction if AI fails
+        if not summary_result:
+            try:
+                # Extract key sentences using simple NLP
+                sentences = content.split('.')
+                key_sentences = []
+                
+                # Look for sentences with important keywords
+                important_words = ['قال', 'أعلن', 'كشف', 'أكد', 'ذكر', 'وفقاً', 'حسب', 'بحسب']
+                
+                for sentence in sentences[:5]:
+                    sentence = sentence.strip()
+                    if len(sentence) > 20 and any(word in sentence for word in important_words):
+                        key_sentences.append(sentence)
+                        if len(key_sentences) >= 2:
+                            break
+                
+                if key_sentences:
+                    summary_result = f"\n\n📄 ملخص: {'. '.join(key_sentences)[:150]}..."
+                    push_log("INFO", f"📄 Fallback summary for: {title[:30]}...")
+                    
+            except Exception as e:
+                push_log("WARN", f"Fallback summary failed: {e}")
+        
+        # Cache the result if we have one
+        if summary_result and url:
+            cache_summary(url, summary_result, source, title)
+        
+        return summary_result
         
     except Exception as e:
         push_log("WARN", f"⚠️ AI summarization failed: {e}")
@@ -696,8 +958,7 @@ def require_permission(permission_name):
 # ---------------------------
 async def send_message_safe(application, chat_id, text=None, photo=None, caption=None, parse_mode=None, disable_web_page_preview=None):
     """
-    Safe message sending function that logs in DRY_RUN mode or sends normally
-    Always calls mark_article_sent to track articles regardless of mode
+    Enhanced safe message sending with rate limiting and RetryAfter handling
     """
     timestamp = datetime.now().strftime("%H:%M:%S")
     
@@ -708,9 +969,16 @@ async def send_message_safe(application, chat_id, text=None, photo=None, caption
         elif text:
             push_log("INFO", f"💬 [DRY_RUN {timestamp}] Would send message to {chat_id}: {text[:100]}...")
         return True
-    else:
-        # Normal mode - actually send the message
+    
+    # Normal mode with enhanced error handling and rate limiting
+    retry_count = 0
+    max_retries = 3
+    
+    while retry_count < max_retries:
         try:
+            # Apply enhanced per-chat rate limiting
+            await telegram_rate_limit(chat_id)
+            
             if photo and caption:
                 await application.bot.send_photo(
                     chat_id=chat_id,
@@ -726,9 +994,46 @@ async def send_message_safe(application, chat_id, text=None, photo=None, caption
                     disable_web_page_preview=disable_web_page_preview
                 )
             return True
-        except Exception as e:
-            push_log("ERROR", f"❌ Failed to send message to {chat_id}: {e}")
+            
+        except telegram.error.RetryAfter as e:
+            retry_after = e.retry_after
+            jitter = 0.1 * retry_after  # Add 10% jitter
+            sleep_time = retry_after + jitter
+            
+            push_log("WARN", f"⏳ Rate limit hit for {chat_id}, waiting {sleep_time:.1f}s (retry {retry_count + 1}/{max_retries})")
+            await asyncio.sleep(sleep_time)
+            retry_count += 1
+            
+        except telegram.error.Forbidden as e:
+            push_log("ERROR", f"🚫 Bot forbidden in chat {chat_id}: {e}")
             return False
+            
+        except telegram.error.ChatMigrated as e:
+            push_log("WARN", f"💫 Chat migrated {chat_id} -> {e.new_chat_id}")
+            # Try with new chat ID
+            chat_id = e.new_chat_id
+            retry_count += 1
+            
+        except telegram.error.NetworkError as e:
+            push_log("WARN", f"🌐 Network error for {chat_id}: {e}")
+            await asyncio.sleep(min(2 ** retry_count, 10))  # Exponential backoff
+            retry_count += 1
+            
+        except Exception as e:
+            error_msg = str(e).lower()
+            if "chat not found" in error_msg or "forbidden" in error_msg:
+                push_log("ERROR", f"❌ Chat not accessible {chat_id}: {e}")
+                return False
+            elif "too many requests" in error_msg:
+                # Fallback RetryAfter handling
+                await asyncio.sleep(min(5 * (retry_count + 1), 30))
+                retry_count += 1
+            else:
+                push_log("ERROR", f"❌ Unexpected error for {chat_id}: {e}")
+                return False
+    
+    push_log("ERROR", f"❌ Failed to send after {max_retries} retries to {chat_id}")
+    return False
 
 # ---------------------------
 # Test Data Seeding Functions
@@ -1646,31 +1951,18 @@ async def check_rss_feeds(context: ContextTypes.DEFAULT_TYPE = None):
                         else:
                             message_text = f"<b>{html_escape(clean_title)}</b>"
                         
-                        # Add AI summary if enabled
+                        # Add AI summary if enabled (with caching)
                         if AI_ENABLED:
                             try:
-                                ai_summary = await ai_summarize_news(clean_title, clean_description, name)
+                                ai_summary = await ai_summarize_news(clean_title, clean_description, name, canonical_url)
                                 if ai_summary:
                                     message_text += ai_summary
                             except Exception as e:
                                 push_log("WARN", f"AI summarization failed for '{clean_title[:30]}...': {e}")
                         
-                        # Send message
+                        # Send message with improved error handling
                         try:
                             if application and hasattr(application, 'bot') and application.bot:
-                                # Check bot access
-                                try:
-                                    await application.bot.get_chat(chat_id)
-                                except Exception as e:
-                                    if "not a member" in str(e).lower() or "forbidden" in str(e).lower():
-                                        push_log("WARN", f"Bot removed from channel {channel_title} ({chat_id}). Blocking.")
-                                        with db_lock:
-                                            cur = db.cursor()
-                                            cur.execute("UPDATE channels SET blocked = 1 WHERE chat_id = ?", (chat_id,))
-                                            db.commit()
-                                        break
-                                    continue
-                                
                                 success = False
                                 try:
                                     if image_url:
@@ -1695,9 +1987,12 @@ async def check_rss_feeds(context: ContextTypes.DEFAULT_TYPE = None):
                                         
                                         if channel_articles >= max_per_source:
                                             break
+                                    else:
+                                        # Handle failed send (bot might be blocked)
+                                        push_log("WARN", f"⚠️ Failed to send to {channel_title}, might be blocked")
+                                        break
                                     
-                                    # Reduced sleep time for faster processing
-                                    await asyncio.sleep(0.5)
+                                    # No sleep needed - rate limiting is handled in send_message_safe
                                     
                                 except Exception as e:
                                     error_msg = str(e).lower()
