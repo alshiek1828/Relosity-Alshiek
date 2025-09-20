@@ -1,23 +1,20 @@
-# Telegram bot framework with JobQueue support
-python-telegram-bot[job-queue]==20.7
+# Telegram Bot (v20+)
+python-telegram-bot==20.7
+
+# RSS / Atom feeds
+feedparser==6.0.10
 
 # HTTP requests
 requests==2.31.0
 
-# RSS feed parsing
-feedparser==6.0.10
-
 # Environment variables
 python-dotenv==1.0.0
 
-# Date and time processing
-python-dateutil==2.8.2
+# AI (optional)
+openai==1.29.0
 
-# Logging (optional)
-loguru==0.7.0
-
-# Optional: HTML cleaning for descriptions
+# HTML parsing / scraping
 beautifulsoup4==4.12.2
 
-# Async support
-aiohttp==3.9.5
+# Date/time handling
+python-dateutil==2.8.2
