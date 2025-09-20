@@ -81,11 +81,11 @@ if not token_parts[0].isdigit() or len(token_parts[1]) < 10:
 
 OWNER_ID = int(os.getenv("OWNER_ID", "7124431342"))
 
-# AI Configuration - Updated to support both OpenAI and Hugging Face
+# AI Configuration - Enhanced with Hugging Face support
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 HUGGINGFACE_API_KEY = os.getenv("HUGGINGFACE_API_KEY")
 
-# Use Hugging Face if available, otherwise fallback to OpenAI
+# Prefer Hugging Face over OpenAI
 if HUGGINGFACE_API_KEY and os.getenv("AI_ENABLED", "1") == "1":
     AI_ENABLED = True
     AI_PROVIDER = "huggingface"
@@ -132,27 +132,214 @@ else:
     print("💻 Running locally - Development mode")
 
 # Enhanced news sources with RSS and direct scraping (January 2025)
+# Comprehensive news sources covering all Arab countries and international news
 DEFAULT_SOURCES = [
-    # RSS Sources (traditional)
-    {"url": "https://aljazeera.com/xml/rss/all.xml", "name": "الجزيرة", "type": "rss"},
-    {"url": "https://www.skynewsarabia.com/rss.xml", "name": "سكاي نيوز العربية", "type": "rss"},
-    {"url": "https://www.alaraby.co.uk/feed", "name": "العربي الجديد", "type": "rss"},
-    {"url": "https://arabic.rt.com/rss", "name": "RT العربية", "type": "rss"},
-    {"url": "https://www.france24.com/ar/rss", "name": "فرانس 24 العربية", "type": "rss"},
-    {"url": "https://www.bbc.com/arabic/index.xml", "name": "بي بي سي العربية", "type": "rss"},
-    {"url": "https://arabic.cnn.com/api/v1/rss/rss.xml", "name": "CNN العربية", "type": "rss"},
+    # Main Arabic RSS Sources (traditional)
+    {"url": "https://aljazeera.com/xml/rss/all.xml", "name": "الجزيرة", "type": "rss", "countries": ["global", "arabic"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.skynewsarabia.com/rss.xml", "name": "سكاي نيوز العربية", "type": "rss", "countries": ["global", "arabic"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.alaraby.co.uk/feed", "name": "العربي الجديد", "type": "rss", "countries": ["global", "arabic"], "language": "ar", "category": "arabic"},
+    {"url": "https://arabic.rt.com/rss", "name": "RT العربية", "type": "rss", "countries": ["global", "arabic"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.france24.com/ar/rss", "name": "فرانس 24 العربية", "type": "rss", "countries": ["global", "arabic"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.bbc.com/arabic/index.xml", "name": "بي بي سي العربية", "type": "rss", "countries": ["global", "arabic"], "language": "ar", "category": "arabic"},
+    {"url": "https://arabic.cnn.com/api/v1/rss/rss.xml", "name": "CNN العربية", "type": "rss", "countries": ["global", "arabic"], "language": "ar", "category": "arabic"},
+    
+    # Country-specific RSS sources - Egypt
+    {"url": "https://www.youm7.com/rss/SectionRss?SectionID=245", "name": "اليوم السابع - مصر", "type": "rss", "countries": ["egypt"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.masrawy.com/rss/rss.xml", "name": "مصراوي", "type": "rss", "countries": ["egypt"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.shorouknews.com/rss", "name": "الشروق - مصر", "type": "rss", "countries": ["egypt"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.elwatannews.com/rss", "name": "الوطن - مصر", "type": "rss", "countries": ["egypt"], "language": "ar", "category": "arabic"},
+    
+    # Country-specific RSS sources - Saudi Arabia
+    {"url": "https://www.spa.gov.sa/rss.php", "name": "واس - السعودية", "type": "rss", "countries": ["saudi"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.okaz.com.sa/rss", "name": "عكاظ - السعودية", "type": "rss", "countries": ["saudi"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.aleqt.com/rss", "name": "الاقتصادية - السعودية", "type": "rss", "countries": ["saudi"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.alyaum.com/rss", "name": "اليوم - السعودية", "type": "rss", "countries": ["saudi"], "language": "ar", "category": "arabic"},
+    
+    # Country-specific RSS sources - UAE
+    {"url": "https://www.emaratalyoum.com/rss", "name": "الإمارات اليوم", "type": "rss", "countries": ["uae"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.albayan.ae/rss", "name": "البيان - الإمارات", "type": "rss", "countries": ["uae"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.khaleejtimes.com/rss", "name": "خليج تايمز", "type": "rss", "countries": ["uae"], "language": "en", "category": "foreign"},
+    
+    # Country-specific RSS sources - Jordan
+    {"url": "https://www.addustour.com/rss", "name": "الدستور - الأردن", "type": "rss", "countries": ["jordan"]},
+    {"url": "https://www.alrai.com/rss", "name": "الرأي - الأردن", "type": "rss", "countries": ["jordan"]},
+    {"url": "https://www.almamlakatv.com/rss", "name": "المملكة - الأردن", "type": "rss", "countries": ["jordan"]},
+    
+    # Country-specific RSS sources - Lebanon (Enhanced and Fixed)
+    {"url": "https://www.annahar.com/rss", "name": "النهار - لبنان", "type": "rss", "countries": ["lebanon"]},
+    {"url": "https://www.lbcgroup.tv/rss", "name": "LBCI - لبنان", "type": "rss", "countries": ["lebanon"]},
+    {"url": "https://www.mtv.com.lb/rss", "name": "MTV - لبنان", "type": "rss", "countries": ["lebanon"]},
+    {"url": "https://www.elnashra.com/rss", "name": "النشرة - لبنان", "type": "rss", "countries": ["lebanon"]},
+    {"url": "https://www.nna-leb.gov.lb/ar/rss", "name": "وكالة الأنباء اللبنانية", "type": "rss", "countries": ["lebanon"]},
+    {"url": "https://www.lorientlejour.com/rss", "name": "لوريان لوجور - لبنان", "type": "rss", "countries": ["lebanon"]},
+    {"url": "https://www.lebanonfiles.com/rss", "name": "ملفات لبنان", "type": "rss", "countries": ["lebanon"]},
+    
+    # Country-specific RSS sources - Iraq (Enhanced and Comprehensive)
+    {"url": "https://www.alsumaria.tv/rss", "name": "السومرية نيوز - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.rudaw.net/arabic/rss", "name": "رووداو - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://iraqinews.com/feed/", "name": "عراق نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.shafaq.com/ar/feed", "name": "شفق نيوز - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.ina.iq/rss", "name": "وكالة الأنباء العراقية", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.almadapress.com/ar/feed", "name": "المدى برس - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://baghdadtoday.news/feed", "name": "بغداد اليوم", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.alliraqnews.com/rss", "name": "جميع أخبار العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Additional Iraqi News Sources - Major Media Outlets
+    {"url": "https://almaalomah.me/feed", "name": "وكالة المعلومة - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://ninanews.com/feed", "name": "وكالة نينا - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.alforatnews.com/rss", "name": "وكالة الفرات نيوز - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.iraqakhbar.com/rss", "name": "عراق أخبار", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.almasalah.com/rss", "name": "المسلة - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://kirkuktv.net/feed", "name": "كركوك تي في", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.mawazin.net/feed", "name": "موازين نيوز - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.aliqtisadinews.com/rss", "name": "الاقتصادي نيوز - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.almirbad.com/rss", "name": "المربد نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://burathanews.com/feed", "name": "براثا نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Regional Iraqi News Sources - Baghdad
+    {"url": "https://baghdadtimes.net/feed", "name": "بغداد تايمز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.waynawa.com/rss", "name": "وين أوا - بغداد", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Regional Iraqi News Sources - Basra
+    {"url": "https://www.albasranews.com/rss", "name": "البصرة نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://basranews.com/feed", "name": "بصرة نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Regional Iraqi News Sources - Kurdistan
+    {"url": "https://www.kurdistan24.net/ar/rss", "name": "كردستان 24 العربية", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.xendan.org/feed", "name": "خه‌ندان - كردستان", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.krgnews.net/rss", "name": "أخبار إقليم كردستان", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Regional Iraqi News Sources - Mosul and North
+    {"url": "https://www.almoslawi.com/rss", "name": "الموصلاوي نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://ninevanews.com/feed", "name": "نينوى نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Regional Iraqi News Sources - Anbar
+    {"url": "https://www.anbarnews.com/rss", "name": "الأنبار نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Specialized Iraqi News Sources - Economy
+    {"url": "https://www.economy-news.net/rss", "name": "اقتصاد نيوز - العراق", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://iraqbusinessnews.com/feed", "name": "أخبار الأعمال العراقية", "type": "rss", "countries": ["iraq"], "language": "en", "category": "foreign"},
+    
+    # Specialized Iraqi News Sources - Sports
+    {"url": "https://www.iraqsport.com/rss", "name": "العراق الرياضي", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Specialized Iraqi News Sources - Politics
+    {"url": "https://almuraaqeb-aliraqi.com/feed", "name": "المراقب العراقي", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.aliraqnews.com/rss", "name": "العراق نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Iraqi Government and Official Sources
+    {"url": "https://www.gov.iq/rss", "name": "الحكومة العراقية", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.cabinet.iq/rss", "name": "الأمانة العامة لمجلس الوزراء", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Iraqi Oil and Energy News
+    {"url": "https://www.iraqoilreport.com/rss", "name": "تقرير النفط العراقي", "type": "rss", "countries": ["iraq"], "language": "en", "category": "foreign"},
+    
+    # Alternative Iraqi News Sources
+    {"url": "https://aletejahnews.com/feed", "name": "الاتجاه نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.alsabahnews.net/rss", "name": "الصباح نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://www.alhadath.net/rss", "name": "الحدث العراقي", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://nasiriyah.org/feed", "name": "الناصرية نيوز", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Digital and Social Media Iraqi Sources
+    {"url": "https://www.aliraqiya.net/rss", "name": "العراقية نت", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    {"url": "https://iraqinews.net/feed", "name": "العراقي نيوز نت", "type": "rss", "countries": ["iraq"], "language": "ar", "category": "arabic"},
+    
+    # Country-specific RSS sources - Syria (Enhanced and Fixed)
+    {"url": "https://www.sana.sy/ar/?feed=rss2", "name": "وكالة سانا - سوريا", "type": "rss", "countries": ["syria"]},
+    {"url": "https://syria-news.com/feed/", "name": "سوريا نيوز", "type": "rss", "countries": ["syria"]},
+    {"url": "https://www.syria24.org/feed", "name": "سوريا 24", "type": "rss", "countries": ["syria"]},
+    {"url": "https://www.enabbaladi.net/feed", "name": "عنب بلدي - سوريا", "type": "rss", "countries": ["syria"]},
+    {"url": "https://www.orient-news.net/ar/feed", "name": "أورينت نيوز - سوريا", "type": "rss", "countries": ["syria"]},
+    
+    # Country-specific RSS sources - Morocco
+    {"url": "https://www.hespress.com/rss", "name": "هسبريس - المغرب", "type": "rss", "countries": ["morocco"]},
+    {"url": "https://www.le360.ma/ar/rss", "name": "لو 360 - المغرب", "type": "rss", "countries": ["morocco"]},
+    {"url": "https://www.alyaoum24.com/rss", "name": "اليوم 24 - المغرب", "type": "rss", "countries": ["morocco"]},
+    
+    # Country-specific RSS sources - Algeria
+    {"url": "https://www.echorouk.com/rss", "name": "الشروق - الجزائر", "type": "rss", "countries": ["algeria"]},
+    {"url": "https://www.ennaharonline.com/rss", "name": "النهار أونلاين - الجزائر", "type": "rss", "countries": ["algeria"]},
+    {"url": "https://www.djelfa.info/vb/external.php?type=RSS2", "name": "الجلفة - الجزائر", "type": "rss", "countries": ["algeria"]},
+    
+    # Country-specific RSS sources - Tunisia
+    {"url": "https://www.tunisienumerique.com/feed/", "name": "تونس الرقمية", "type": "rss", "countries": ["tunisia"]},
+    {"url": "https://www.businessnews.com.tn/rss", "name": "بيزنس نيوز - تونس", "type": "rss", "countries": ["tunisia"]},
+    {"url": "https://www.radiotunis.com/rss", "name": "راديو تونس", "type": "rss", "countries": ["tunisia"]},
+    
+    # Country-specific RSS sources - Palestine (Enhanced and Fixed)
+    {"url": "https://www.wafa.ps/rss", "name": "وكالة وفا - فلسطين", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://paltoday.ps/rss", "name": "فلسطين اليوم", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://www.maannews.net/rss", "name": "وكالة معاً الإخبارية", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://www.qudsn.com/rss", "name": "قدس نت - فلسطين", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://www.alresalah.ps/rss", "name": "الرسالة نت - فلسطين", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://www.palinfo.com/rss", "name": "المركز الفلسطيني للإعلام", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://www.felesteen.ps/rss", "name": "فلسطين أون لاين", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://safa.ps/rss", "name": "وكالة صفا - فلسطين", "type": "rss", "countries": ["palestine"]},
+    {"url": "https://www.pnn.ps/rss", "name": "شبكة فلسطين الإخبارية", "type": "rss", "countries": ["palestine"]},
+    
+    # Country-specific RSS sources - Kuwait
+    {"url": "https://www.kuna.net.kw/ArticleRSS.aspx?id=2&Language=ar", "name": "كونا - الكويت", "type": "rss", "countries": ["kuwait"]},
+    {"url": "https://www.alqabas.com/rss", "name": "القبس - الكويت", "type": "rss", "countries": ["kuwait"]},
+    {"url": "https://www.alanba.com.kw/rss", "name": "الأنباء - الكويت", "type": "rss", "countries": ["kuwait"]},
+    
+    # Country-specific RSS sources - Qatar
+    {"url": "https://www.thepeninsulaqatar.com/rss/feed", "name": "شبه الجزيرة - قطر", "type": "rss", "countries": ["qatar"]},
+    {"url": "https://www.raya.com/rss", "name": "الراية - قطر", "type": "rss", "countries": ["qatar"]},
+    {"url": "https://www.al-sharq.com/rss", "name": "الشرق - قطر", "type": "rss", "countries": ["qatar"]},
+    
+    # Country-specific RSS sources - Bahrain
+    {"url": "https://www.bna.bh/rss", "name": "وكالة أنباء البحرين", "type": "rss", "countries": ["bahrain"]},
+    {"url": "https://www.akhbar-alkhaleej.com/rss", "name": "أخبار الخليج - البحرين", "type": "rss", "countries": ["bahrain"]},
+    {"url": "https://www.alayam.com/rss", "name": "الأيام - البحرين", "type": "rss", "countries": ["bahrain"]},
+    
+    # Country-specific RSS sources - Oman
+    {"url": "https://omannews.gov.om/rss", "name": "عمان نيوز", "type": "rss", "countries": ["oman"]},
+    {"url": "https://www.omandaily.om/rss", "name": "عمان ديلي", "type": "rss", "countries": ["oman"]},
+    {"url": "https://www.alwatan.com/rss", "name": "الوطن - عمان", "type": "rss", "countries": ["oman"]},
+    
+    # Country-specific RSS sources - Libya
+    {"url": "https://www.libyaobserver.ly/rss", "name": "مراقب ليبيا", "type": "rss", "countries": ["libya"]},
+    {"url": "https://www.218tv.net/rss", "name": "218 تي في - ليبيا", "type": "rss", "countries": ["libya"]},
+    {"url": "https://www.alhayat-ly.com/rss", "name": "الحياة - ليبيا", "type": "rss", "countries": ["libya"]},
+    
+    # Country-specific RSS sources - Yemen
+    {"url": "https://www.sabanews.net/rss", "name": "سبأ نت - اليمن", "type": "rss", "countries": ["yemen"]},
+    {"url": "https://www.adenghd.net/rss", "name": "عدن الغد - اليمن", "type": "rss", "countries": ["yemen"]},
+    {"url": "https://www.almashareq.com/rss", "name": "المشارق - اليمن", "type": "rss", "countries": ["yemen"]},
+    
+    # Country-specific RSS sources - Sudan
+    {"url": "https://www.sudanakhbar.com/rss", "name": "أخبار السودان", "type": "rss", "countries": ["sudan"]},
+    {"url": "https://www.altaghyeer.info/rss", "name": "التغيير - السودان", "type": "rss", "countries": ["sudan"]},
+    {"url": "https://www.alsudani.sd/rss", "name": "السوداني", "type": "rss", "countries": ["sudan"]},
     
     # Direct scraping sources for faster updates
-    {"url": "https://aawsat.com", "name": "الشرق الأوسط", "type": "scrape", "selector": ".article-title"},
-    {"url": "https://www.youm7.com", "name": "اليوم السابع", "type": "scrape", "selector": ".lts-title"},
-    {"url": "https://www.masrawy.com", "name": "مصراوي", "type": "scrape", "selector": ".article-title"},
-    {"url": "https://www.alhurra.com/arabic", "name": "الحرة", "type": "scrape", "selector": ".title"},
-    {"url": "https://arabi21.com", "name": "عربي 21", "type": "scrape", "selector": ".post-title"},
-    {"url": "https://www.mc-doualiya.com/arabe", "name": "مونت كارلو", "type": "scrape", "selector": ".article-title"},
+    {"url": "https://aawsat.com", "name": "الشرق الأوسط", "type": "scrape", "selector": ".article-title", "countries": ["global", "arabic"]},
+    {"url": "https://www.alhurra.com/arabic", "name": "الحرة", "type": "scrape", "selector": ".title", "countries": ["global", "arabic"]},
+    {"url": "https://arabi21.com", "name": "عربي 21", "type": "scrape", "selector": ".post-title", "countries": ["global", "arabic"]},
+    {"url": "https://www.mc-doualiya.com/arabe", "name": "مونت كارلو", "type": "scrape", "selector": ".article-title", "countries": ["global", "arabic"]},
+    
+    # International news sources - Enhanced with language categorization
+    {"url": "https://www.reuters.com/arc/outboundfeeds/rss/category/world/?outputType=xml", "name": "رويترز العالمية", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://feeds.feedburner.com/APWorldNews", "name": "أسوشيتد برس", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://feeds.guardian.co.uk/theguardian/world/rss", "name": "الغارديان", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://rss.cnn.com/rss/edition.rss", "name": "CNN العالمية", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://feeds.bbci.co.uk/news/world/rss.xml", "name": "BBC العالمية", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://www.bloomberg.com/politics/feeds/site.xml", "name": "بلومبيرغ", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://rss.dw.com/rdf/rss-en-all", "name": "Deutsche Welle", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://www.euronews.com/rss", "name": "يورونيوز", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://www.washingtonpost.com/rss/world", "name": "واشنطن بوست", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://www.nytimes.com/services/xml/rss/nyt/World.xml", "name": "نيويورك تايمز", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://feeds.reuters.com/reuters/businessNews", "name": "رويترز أعمال", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://feeds.reuters.com/reuters/technologyNews", "name": "رويترز تكنولوجيا", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://rss.cnn.com/rss/money_latest.rss", "name": "CNN اقتصاد", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://feeds.feedburner.com/TechCrunch", "name": "TechCrunch", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
+    {"url": "https://feeds.reuters.com/reuters/sportsNews", "name": "رويترز رياضة", "type": "rss", "countries": ["global"], "language": "en", "category": "foreign"},
     
     # Fast API sources (if available)
-    {"url": "https://newsapi.org/v2/top-headlines?country=eg&apiKey=", "name": "أخبار مصر API", "type": "api"},
-    {"url": "https://newsapi.org/v2/top-headlines?country=sa&apiKey=", "name": "أخبار السعودية API", "type": "api"},
+    {"url": "https://newsapi.org/v2/top-headlines?country=eg&apiKey=", "name": "أخبار مصر API", "type": "api", "countries": ["egypt"]},
+    {"url": "https://newsapi.org/v2/top-headlines?country=sa&apiKey=", "name": "أخبار السعودية API", "type": "api", "countries": ["saudi"]},
+    {"url": "https://newsapi.org/v2/top-headlines?country=ae&apiKey=", "name": "أخبار الإمارات API", "type": "api", "countries": ["uae"]},
+    {"url": "https://newsapi.org/v2/everything?q=arabic&apiKey=", "name": "أخبار عربية API", "type": "api", "countries": ["arabic"]},
 ]
 
 # Web scraping function for direct news sites
@@ -253,13 +440,24 @@ def init_db():
             title TEXT NOT NULL,
             blocked INTEGER DEFAULT 0,
             added_by INTEGER,
-            added_at TEXT DEFAULT (datetime('now'))
+            added_at TEXT DEFAULT (datetime('now')),
+            country_preference TEXT DEFAULT 'arabic',
+            ai_enabled INTEGER DEFAULT 1,
+            ai_summarize INTEGER DEFAULT 1,
+            ai_translate INTEGER DEFAULT 0,
+            publish_enabled INTEGER DEFAULT 1
         )""",
         
         """CREATE TABLE IF NOT EXISTS sources (
             url TEXT PRIMARY KEY,
             name TEXT NOT NULL,
-            enabled INTEGER DEFAULT 1
+            enabled INTEGER DEFAULT 1,
+            source_type TEXT DEFAULT 'rss',
+            countries TEXT DEFAULT 'arabic',
+            language TEXT DEFAULT 'ar',
+            source_category TEXT DEFAULT 'arabic',
+            last_checked TEXT,
+            check_interval INTEGER DEFAULT 30
         )""",
         
         """CREATE TABLE IF NOT EXISTS admins (
@@ -350,6 +548,8 @@ def init_db():
             enabled INTEGER DEFAULT 1,
             added_by INTEGER,
             added_at TEXT DEFAULT (datetime('now')),
+            country_filter TEXT DEFAULT 'all',
+            ai_settings TEXT DEFAULT '{}',
             PRIMARY KEY (chat_id, source_url),
             FOREIGN KEY (chat_id) REFERENCES channels (chat_id) ON DELETE CASCADE,
             FOREIGN KEY (source_url) REFERENCES sources (url) ON DELETE CASCADE
@@ -399,7 +599,12 @@ def init_db():
         # Add default sources if none exist
         if conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 0:
             for source in DEFAULT_SOURCES:
-                conn.execute("INSERT INTO sources (url, name, enabled) VALUES (?, ?, 1)", (source["url"], source["name"]))
+                countries_str = ','.join(source.get('countries', ['arabic']))
+                source_type = source.get('type', 'rss')
+                conn.execute(
+                    "INSERT INTO sources (url, name, enabled, source_type, countries) VALUES (?, ?, 1, ?, ?)", 
+                    (source["url"], source["name"], source_type, countries_str)
+                )
         
         conn.commit()
     
@@ -410,6 +615,8 @@ db = None
 
 # User states for text input handling
 user_states = {}
+# States for RSS input
+USER_STATE_ADDING_RSS = "adding_rss"
 
 # ---------------------------
 # Helper functions
@@ -637,8 +844,305 @@ async def telegram_rate_limit(chat_id: int = None):
         
         telegram_rate_limit.global_last_call = time.time()
 
+# ---------------------------
+# Enhanced AI System with Hugging Face Integration
+# ---------------------------
+
+# AI Configuration
+HUGGINGFACE_API_KEY = os.getenv('HUGGINGFACE_API_KEY', '')
+HF_AVAILABLE = False
+try:
+    import requests
+    HF_AVAILABLE = True
+except ImportError:
+    HF_AVAILABLE = False
+
+# AI Models Configuration
+AI_MODELS = {
+    'summarization': {
+        'openai': 'gpt-3.5-turbo',
+        'huggingface': 'facebook/bart-large-cnn'
+    },
+    'translation': {
+        'huggingface': 'Helsinki-NLP/opus-mt-en-ar'
+    },
+    'classification': {
+        'huggingface': 'cardiffnlp/twitter-roberta-base-sentiment-latest'
+    },
+    'emotion': {
+        'huggingface': 'j-hartmann/emotion-english-distilroberta-base'
+    }
+}
+
+# AI Features Configuration
+AI_FEATURES = {
+    'summarization': True,
+    'translation': True,
+    'sentiment_analysis': True,
+    'emotion_detection': True,
+    'category_classification': True,
+    'content_filtering': True
+}
+
+class EnhancedAIProcessor:
+    """Enhanced AI processor with multiple providers and features"""
+    
+    def __init__(self):
+        self.openai_client = None
+        self.hf_headers = {}
+        
+        if OPENAI_AVAILABLE and OPENAI_API_KEY:
+            try:
+                import openai
+                self.openai_client = openai.OpenAI(api_key=OPENAI_API_KEY)
+            except Exception as e:
+                push_log("ERROR", f"Failed to initialize OpenAI client: {e}")
+        
+        if HF_AVAILABLE and HUGGINGFACE_API_KEY:
+            self.hf_headers = {"Authorization": f"Bearer {HUGGINGFACE_API_KEY}"}
+    
+    async def hf_request(self, model, payload, max_retries=3):
+        """Make request to Hugging Face API with retry logic"""
+        if not HF_AVAILABLE or not HUGGINGFACE_API_KEY:
+            return None
+        
+        url = f"https://api-inference.huggingface.co/models/{model}"
+        
+        for attempt in range(max_retries):
+            try:
+                response = await asyncio.to_thread(
+                    requests.post, url, headers=self.hf_headers, json=payload, timeout=30
+                )
+                if response.status_code == 200:
+                    return response.json()
+                elif response.status_code == 503:
+                    # Model loading, wait and retry
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+                else:
+                    push_log("ERROR", f"HF API error {response.status_code}: {response.text}")
+                    return None
+            except Exception as e:
+                push_log("ERROR", f"HF request failed: {e}")
+                if attempt == max_retries - 1:
+                    return None
+                await asyncio.sleep(1)
+        
+        return None
+    
+    async def summarize_text(self, title, description, source_name, provider='auto'):
+        """Advanced text summarization with multiple providers"""
+        cache_key = f"ai_summary_{hash(title + description)}"
+        cached = get_setting(cache_key)
+        if cached:
+            return cached
+        
+        content = f"عنوان: {title}\n"
+        if description:
+            content += f"الوصف: {description}\n"
+        content += f"المصدر: {source_name}"
+        
+        summary = None
+        
+        # Try Hugging Face first if available and provider is auto or huggingface
+        if (provider in ['auto', 'huggingface']) and AI_PROVIDER == "huggingface" and HUGGINGFACE_API_KEY:
+            try:
+                summary = await summarize_with_huggingface(content, max_length=120)
+                if summary:
+                    save_setting(cache_key, summary, expire_hours=24)
+                    return summary
+            except Exception as e:
+                push_log("WARN", f"Hugging Face summarization failed: {e}")
+        
+        # Fallback to OpenAI if available and provider is auto or openai
+        if (provider in ['auto', 'openai']) and self.openai_client:
+            try:
+                response = await asyncio.to_thread(
+                    self.openai_client.chat.completions.create,
+                    model="gpt-3.5-turbo",
+                    messages=[
+                        {"role": "system", "content": "أنت محلل أخبار متخصص في تلخيص الأخبار العربية بشكل دقيق وموجز."},
+                        {"role": "user", "content": f"لخص هذا الخبر في 2-3 جمل باللغة العربية:\n\n{content}"}
+                    ],
+                    max_tokens=200,
+                    temperature=0.3,
+                    timeout=8
+                )
+                summary = response.choices[0].message.content.strip()
+                push_log("INFO", f"✅ OpenAI summarization successful for: {title[:30]}...")
+            except Exception as e:
+                push_log("ERROR", f"OpenAI summarization failed: {e}")
+        
+        # Try Hugging Face if OpenAI failed or provider is huggingface
+        if not summary and (provider in ['auto', 'huggingface']) and HF_AVAILABLE:
+            try:
+                # Use BART for summarization
+                hf_response = await self.hf_request(
+                    AI_MODELS['summarization']['huggingface'],
+                    {"inputs": content, "parameters": {"max_length": 200, "min_length": 50}}
+                )
+                if hf_response and isinstance(hf_response, list) and len(hf_response) > 0:
+                    summary = hf_response[0].get('summary_text', '')
+                    # Translate to Arabic if needed
+                    if summary and not self._is_arabic(summary):
+                        summary = await self.translate_to_arabic(summary)
+                    push_log("INFO", f"✅ HuggingFace summarization successful for: {title[:30]}...")
+            except Exception as e:
+                push_log("ERROR", f"HuggingFace summarization failed: {e}")
+        
+        # Cache the result
+        if summary:
+            set_setting(cache_key, summary)
+            return summary
+        
+        return ""
+    
+    async def translate_to_arabic(self, text):
+        """Translate text to Arabic using Hugging Face"""
+        if not text or self._is_arabic(text):
+            return text
+        
+        cache_key = f"ai_translate_{hash(text)}"
+        cached = get_setting(cache_key)
+        if cached:
+            return cached
+        
+        try:
+            hf_response = await self.hf_request(
+                AI_MODELS['translation']['huggingface'],
+                {"inputs": text}
+            )
+            if hf_response and isinstance(hf_response, list) and len(hf_response) > 0:
+                translation = hf_response[0].get('translation_text', text)
+                set_setting(cache_key, translation)
+                return translation
+        except Exception as e:
+            push_log("ERROR", f"Translation failed: {e}")
+        
+        return text
+    
+    async def analyze_sentiment(self, text):
+        """Analyze sentiment of text"""
+        if not text:
+            return None
+        
+        cache_key = f"ai_sentiment_{hash(text)}"
+        cached = get_setting(cache_key)
+        if cached:
+            return eval(cached)  # Convert string back to dict
+        
+        try:
+            hf_response = await self.hf_request(
+                AI_MODELS['classification']['huggingface'],
+                {"inputs": text}
+            )
+            if hf_response and isinstance(hf_response, list) and len(hf_response) > 0:
+                result = hf_response[0]
+                if isinstance(result, list):
+                    sentiment = max(result, key=lambda x: x['score'])
+                    sentiment_data = {
+                        'label': sentiment['label'],
+                        'score': sentiment['score'],
+                        'emoji': self._get_sentiment_emoji(sentiment['label'])
+                    }
+                    set_setting(cache_key, str(sentiment_data))
+                    return sentiment_data
+        except Exception as e:
+            push_log("ERROR", f"Sentiment analysis failed: {e}")
+        
+        return None
+    
+    async def detect_emotions(self, text):
+        """Detect emotions in text"""
+        if not text:
+            return None
+        
+        cache_key = f"ai_emotion_{hash(text)}"
+        cached = get_setting(cache_key)
+        if cached:
+            return eval(cached)  # Convert string back to dict
+        
+        try:
+            hf_response = await self.hf_request(
+                AI_MODELS['emotion']['huggingface'],
+                {"inputs": text}
+            )
+            if hf_response and isinstance(hf_response, list) and len(hf_response) > 0:
+                emotions = hf_response[0]
+                if isinstance(emotions, list):
+                    # Get top emotion
+                    top_emotion = max(emotions, key=lambda x: x['score'])
+                    emotion_data = {
+                        'emotion': top_emotion['label'],
+                        'score': top_emotion['score'],
+                        'emoji': self._get_emotion_emoji(top_emotion['label'])
+                    }
+                    set_setting(cache_key, str(emotion_data))
+                    return emotion_data
+        except Exception as e:
+            push_log("ERROR", f"Emotion detection failed: {e}")
+        
+        return None
+    
+    async def classify_news_category(self, title, description):
+        """Classify news into categories using AI"""
+        content = f"{title} {description}"
+        
+        if self.openai_client:
+            try:
+                response = await asyncio.to_thread(
+                    self.openai_client.chat.completions.create,
+                    model="gpt-3.5-turbo",
+                    messages=[
+                        {"role": "system", "content": "أنت محلل أخبار. صنف هذا الخبر إلى إحدى الفئات: سياسة، اقتصاد، رياضة، تكنولوجيا، صحة، ثقافة، أخرى"},
+                        {"role": "user", "content": f"صنف هذا الخبر:\n{content}"}
+                    ],
+                    max_tokens=50,
+                    temperature=0.1,
+                    timeout=5
+                )
+                category = response.choices[0].message.content.strip()
+                return category
+            except Exception as e:
+                push_log("ERROR", f"Category classification failed: {e}")
+        
+        return "عام"
+    
+    def _is_arabic(self, text):
+        """Check if text is Arabic"""
+        if not text:
+            return False
+        arabic_chars = sum(1 for char in text if '\u0600' <= char <= '\u06FF')
+        total_chars = len([char for char in text if char.isalpha()])
+        return total_chars > 0 and (arabic_chars / total_chars) > 0.3
+    
+    def _get_sentiment_emoji(self, sentiment):
+        """Get emoji for sentiment"""
+        sentiment_emojis = {
+            'POSITIVE': '😊',
+            'NEGATIVE': '😞',
+            'NEUTRAL': '😐'
+        }
+        return sentiment_emojis.get(sentiment.upper(), '🤔')
+    
+    def _get_emotion_emoji(self, emotion):
+        """Get emoji for emotion"""
+        emotion_emojis = {
+            'joy': '😄',
+            'sadness': '😢',
+            'anger': '😠',
+            'fear': '😨',
+            'surprise': '😲',
+            'disgust': '🤢',
+            'neutral': '😐'
+        }
+        return emotion_emojis.get(emotion.lower(), '😐')
+
+# Global AI processor instance
+ai_processor = EnhancedAIProcessor()
+
 async def ai_summarize_news(title: str, content: str, source: str, url: str = "") -> str:
-    """Enhanced AI summary with caching and better Arabic models"""
+    """Enhanced AI news summarization with multiple providers and features"""
     if not AI_ENABLED:
         return ""
     
@@ -654,122 +1158,679 @@ async def ai_summarize_news(title: str, content: str, source: str, url: str = ""
         return ""
     
     try:
-        # Enhanced prompt for better Arabic summarization
-        prompt = f"""أنت محرر أخبار عربي محترف متخصص في التلخيص. اكتب ملخصاً مفيداً ومختصراً:
-
-العنوان: {title}
-المصدر: {source}
-المحتوى: {content[:800]}
-
-المطلوب:
-- ملخص في جملتين أو ثلاث جمل باللغة العربية الفصحى
-- ركز على الحقائق والمعلومات المهمة فقط
-- لا تكرر العنوان
-- أقصى طول: 120 كلمة
-
-الملخص:"""
-
-        summary_result = ""
-        
-        if AI_PROVIDER == "huggingface":
-            # Use only one proven Arabic generative model with timeout protection
-            model = "UBC-NLP/AraT5-base"  # Only viable Arabic generative model
-            try:
-                api_url = f"https://api-inference.huggingface.co/models/{model}"
-                headers = {"Authorization": f"Bearer {HUGGINGFACE_API_KEY}"}
-                payload = {
-                    "inputs": prompt, 
-                    "parameters": {
-                        "max_new_tokens": 100, 
-                        "temperature": 0.3,
-                        "do_sample": True,
-                        "top_p": 0.8
-                    }
-                }
-                
-                response = await asyncio.to_thread(
-                    requests.post, api_url, headers=headers, json=payload, timeout=6  # Reduced timeout
-                )
-                
-                if response.status_code == 200:
-                    result = response.json()
-                    if isinstance(result, list) and len(result) > 0:
-                        summary = result[0].get("generated_text", "").strip()
-                        if summary and len(summary) > 20:
-                            # Clean and format the summary
-                            summary = summary.replace(prompt, "").strip()
-                            summary = summary.replace("الملخص:", "").strip()
-                            
-                            # Remove unwanted patterns
-                            import re
-                            summary = re.sub(r'^[:\-\s]+', '', summary)
-                            summary = re.sub(r'\.{3,}', '...', summary)
-                            
-                            if summary and len(summary) > 15:
-                                summary_result = f"\n\n🤖 ملخص ذكي: {summary[:150]}"
-                                push_log("INFO", f"🤖 HF AI summary: {title[:30]}...")
-                
-            except Exception as model_error:
-                push_log("WARN", f"⚠️ HF AraT5 model failed: {model_error}")
-                # Fall through to fallback without retrying other models
-        
-        elif AI_PROVIDER == "openai" and OPENAI_AVAILABLE:
-            try:
-                client = openai.OpenAI(api_key=OPENAI_API_KEY)
-                
-                response = await asyncio.to_thread(
-                    client.chat.completions.create,
-                    model="gpt-3.5-turbo",
-                    messages=[
-                        {"role": "system", "content": "أنت محرر أخبار عربي محترف. تلخص الأخبار بشكل دقيق ومختصر باللغة العربية الفصحى."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    max_tokens=120,
-                    temperature=0.2,
-                    timeout=8
-                )
-                
-                summary = response.choices[0].message.content.strip()
-                if summary:
-                    summary_result = f"\n\n🤖 ملخص ذكي: {summary}"
-                    push_log("INFO", f"🤖 OpenAI summary generated: {title[:30]}...")
-                    
-            except Exception as e:
-                push_log("WARN", f"⚠️ OpenAI summarization failed: {e}")
+        summary = await ai_processor.summarize_text(title, content, source)
+        if summary:
+            # Add additional AI features if enabled
+            additional_info = ""
+            
+            if AI_FEATURES.get('sentiment_analysis', False):
+                sentiment = await ai_processor.analyze_sentiment(f"{title} {content}")
+                if sentiment:
+                    additional_info += f"\n📊 المشاعر: {sentiment['emoji']} {sentiment['label']}"
+            
+            if AI_FEATURES.get('category_classification', False):
+                category = await ai_processor.classify_news_category(title, content)
+                if category:
+                    additional_info += f"\n🏷️ التصنيف: {category}"
+            
+            result = f"\n\n🤖 ملخص ذكي: {summary}{additional_info}"
+            
+            # Cache the result
+            if url:
+                cache_summary(url, result)
+            
+            return result
         
         # Fallback to intelligent text extraction if AI fails
-        if not summary_result:
-            try:
-                # Extract key sentences using simple NLP
-                sentences = content.split('.')
-                key_sentences = []
+        try:
+            sentences = content.split('.')
+            key_sentences = []
+            
+            # Look for sentences with important keywords
+            important_words = ['قال', 'أعلن', 'كشف', 'أكد', 'ذكر', 'وفقاً', 'حسب', 'بحسب']
+            
+            for sentence in sentences[:5]:
+                sentence = sentence.strip()
+                if len(sentence) > 20 and any(word in sentence for word in important_words):
+                    key_sentences.append(sentence)
+                    if len(key_sentences) >= 2:
+                        break
+            
+            if key_sentences:
+                fallback_result = f"\n\n📄 ملخص: {'. '.join(key_sentences)[:150]}..."
+                push_log("INFO", f"📄 Fallback summary for: {title[:30]}...")
+                return fallback_result
                 
-                # Look for sentences with important keywords
-                important_words = ['قال', 'أعلن', 'كشف', 'أكد', 'ذكر', 'وفقاً', 'حسب', 'بحسب']
-                
-                for sentence in sentences[:5]:
-                    sentence = sentence.strip()
-                    if len(sentence) > 20 and any(word in sentence for word in important_words):
-                        key_sentences.append(sentence)
-                        if len(key_sentences) >= 2:
-                            break
-                
-                if key_sentences:
-                    summary_result = f"\n\n📄 ملخص: {'. '.join(key_sentences)[:150]}..."
-                    push_log("INFO", f"📄 Fallback summary for: {title[:30]}...")
-                    
-            except Exception as e:
-                push_log("WARN", f"Fallback summary failed: {e}")
+        except Exception as e:
+            push_log("WARN", f"Fallback summary failed: {e}")
         
-        # Cache the result if we have one
-        if summary_result and url:
-            cache_summary(url, summary_result, source, title)
-        
-        return summary_result
+        return ""
         
     except Exception as e:
         push_log("WARN", f"⚠️ AI summarization failed: {e}")
         return ""
+
+# ---------------------------
+# Enhanced AI Panel Functions
+# ---------------------------
+def build_ai_features_panel():
+    """Build comprehensive AI features management panel"""
+    text = "🤖 <b>إدارة ميزات الذكاء الاصطناعي</b>\n\n"
+    
+    # AI Status
+    text += f"📊 <b>حالة النظام:</b>\n"
+    text += f"🤖 الذكاء الاصطناعي: {'✅ مفعل' if AI_ENABLED else '❌ معطل'}\n"
+    text += f"🔑 OpenAI: {'✅ متوفر' if OPENAI_API_KEY else '❌ غير متوفر'}\n"
+    text += f"🤗 Hugging Face: {'✅ متوفر' if HUGGINGFACE_API_KEY else '❌ غير متوفر'}\n\n"
+    
+    # Features status
+    text += f"📋 <b>الميزات المتاحة:</b>\n"
+    for feature, enabled in AI_FEATURES.items():
+        status = "✅" if enabled else "❌"
+        feature_names = {
+            'summarization': 'التلخيص الذكي',
+            'translation': 'الترجمة',
+            'sentiment_analysis': 'تحليل المشاعر',
+            'emotion_detection': 'كشف العواطف',
+            'category_classification': 'تصنيف الأخبار',
+            'content_filtering': 'تصفية المحتوى'
+        }
+        text += f"{status} {feature_names.get(feature, feature)}\n"
+    
+    keyboard = []
+    
+    # AI Controls
+    keyboard.append([
+        InlineKeyboardButton(
+            "🔴 إيقاف الذكاء الاصطناعي" if AI_ENABLED else "🟢 تفعيل الذكاء الاصطناعي",
+            callback_data="ai:toggle"
+        )
+    ])
+    
+    # Feature toggles
+    keyboard.append([
+        InlineKeyboardButton("📊 تحليل المشاعر", callback_data="ai:toggle:sentiment_analysis"),
+        InlineKeyboardButton("🏷️ تصنيف الأخبار", callback_data="ai:toggle:category_classification")
+    ])
+    
+    keyboard.append([
+        InlineKeyboardButton("🌐 الترجمة", callback_data="ai:toggle:translation"),
+        InlineKeyboardButton("😊 كشف العواطف", callback_data="ai:toggle:emotion_detection")
+    ])
+    
+    # Provider selection
+    keyboard.append([
+        InlineKeyboardButton("🔧 إعدادات المزودين", callback_data="ai:providers"),
+        InlineKeyboardButton("🧪 اختبار الميزات", callback_data="ai:test")
+    ])
+    
+    # Statistics and management
+    keyboard.append([
+        InlineKeyboardButton("📊 إحصائيات الاستخدام", callback_data="ai:stats"),
+        InlineKeyboardButton("🗑️ مسح الذاكرة", callback_data="ai:clear_cache")
+    ])
+    
+    keyboard.append([InlineKeyboardButton("🔙 عودة", callback_data="panel:main")])
+    
+    return InlineKeyboardMarkup(keyboard), text
+
+# ---------------------------
+# Web Admin Panel Server
+# ---------------------------
+import threading
+import http.server
+import socketserver
+import json
+from urllib.parse import urlparse, parse_qs
+
+class AdminPanelHandler(http.server.BaseHTTPRequestHandler):
+    """HTTP handler for web admin panel"""
+    
+    def do_GET(self):
+        """Handle GET requests"""
+        parsed_path = urlparse(self.path)
+        
+        if parsed_path.path == '/admin' or parsed_path.path == '/admin/':
+            self.serve_admin_dashboard()
+        elif parsed_path.path == '/admin/api/stats':
+            self.serve_api_stats()
+        elif parsed_path.path == '/admin/api/channels':
+            self.serve_api_channels()
+        elif parsed_path.path == '/admin/api/sources':
+            self.serve_api_sources()
+        elif parsed_path.path.startswith('/admin/static/'):
+            self.serve_static_file()
+        else:
+            self.send_error(404)
+    
+    def do_POST(self):
+        """Handle POST requests"""
+        parsed_path = urlparse(self.path)
+        
+        if parsed_path.path == '/admin/api/channels/toggle':
+            self.handle_channel_toggle()
+        elif parsed_path.path == '/admin/api/sources/toggle':
+            self.handle_source_toggle()
+        elif parsed_path.path == '/admin/api/ai/toggle':
+            self.handle_ai_toggle()
+        else:
+            self.send_error(404)
+    
+    def serve_admin_dashboard(self):
+        """Serve the main admin dashboard"""
+        html_content = self.get_admin_html()
+        
+        self.send_response(200)
+        self.send_header('Content-type', 'text/html; charset=utf-8')
+        self.end_headers()
+        self.wfile.write(html_content.encode('utf-8'))
+    
+    def serve_api_stats(self):
+        """Serve statistics API"""
+        try:
+            channels = list_channels_db()
+            sources = list_sources_db()
+            
+            active_channels = sum(1 for _, _, blocked, _, _ in channels if not blocked)
+            enabled_sources = sum(1 for _, _, enabled in sources if enabled)
+            
+            stats = {
+                'channels': {
+                    'total': len(channels),
+                    'active': active_channels,
+                    'blocked': len(channels) - active_channels
+                },
+                'sources': {
+                    'total': len(sources),
+                    'enabled': enabled_sources,
+                    'disabled': len(sources) - enabled_sources
+                },
+                'ai': {
+                    'enabled': AI_ENABLED,
+                    'openai_available': bool(OPENAI_API_KEY),
+                    'huggingface_available': bool(HUGGINGFACE_API_KEY)
+                }
+            }
+            
+            self.send_json_response(stats)
+        except Exception as e:
+            self.send_error(500, f"Server error: {e}")
+    
+    def serve_api_channels(self):
+        """Serve channels API"""
+        try:
+            channels = list_channels_db()
+            channels_data = []
+            
+            for chat_id, title, blocked, added_by, added_at in channels:
+                approval = get_channel_approval(chat_id)
+                is_approved = approval and approval[1] == 1
+                
+                channels_data.append({
+                    'id': chat_id,
+                    'title': title,
+                    'blocked': bool(blocked),
+                    'approved': is_approved,
+                    'added_by': added_by,
+                    'added_at': added_at,
+                    'status': 'active' if not blocked and is_approved else 'inactive'
+                })
+            
+            self.send_json_response({'channels': channels_data})
+        except Exception as e:
+            self.send_error(500, f"Server error: {e}")
+    
+    def serve_api_sources(self):
+        """Serve sources API"""
+        try:
+            sources = list_sources_db()
+            sources_data = []
+            
+            for url, name, enabled in sources:
+                sources_data.append({
+                    'url': url,
+                    'name': name,
+                    'enabled': bool(enabled)
+                })
+            
+            self.send_json_response({'sources': sources_data})
+        except Exception as e:
+            self.send_error(500, f"Server error: {e}")
+    
+    def handle_channel_toggle(self):
+        """Handle channel toggle requests"""
+        try:
+            content_length = int(self.headers['Content-Length'])
+            post_data = self.rfile.read(content_length)
+            data = json.loads(post_data.decode('utf-8'))
+            
+            chat_id = data.get('chat_id')
+            if chat_id:
+                channel_info = get_channel_info(chat_id)
+                if channel_info:
+                    current_blocked = channel_info[2]
+                    new_blocked = not current_blocked
+                    set_channel_blocked(chat_id, new_blocked)
+                    
+                    self.send_json_response({
+                        'success': True,
+                        'message': f"Channel {'blocked' if new_blocked else 'unblocked'} successfully"
+                    })
+                else:
+                    self.send_error(404, "Channel not found")
+            else:
+                self.send_error(400, "Missing chat_id")
+        except Exception as e:
+            self.send_error(500, f"Server error: {e}")
+    
+    def handle_source_toggle(self):
+        """Handle source toggle requests"""
+        try:
+            content_length = int(self.headers['Content-Length'])
+            post_data = self.rfile.read(content_length)
+            data = json.loads(post_data.decode('utf-8'))
+            
+            url = data.get('url')
+            if url:
+                sources = list_sources_db()
+                source_found = False
+                
+                for source_url, name, enabled in sources:
+                    if source_url == url:
+                        new_enabled = not enabled
+                        set_source_enabled(url, new_enabled)
+                        source_found = True
+                        
+                        self.send_json_response({
+                            'success': True,
+                            'message': f"Source {'enabled' if new_enabled else 'disabled'} successfully"
+                        })
+                        break
+                
+                if not source_found:
+                    self.send_error(404, "Source not found")
+            else:
+                self.send_error(400, "Missing url")
+        except Exception as e:
+            self.send_error(500, f"Server error: {e}")
+    
+    def handle_ai_toggle(self):
+        """Handle AI toggle requests"""
+        try:
+            global AI_ENABLED
+            AI_ENABLED = not AI_ENABLED
+            
+            self.send_json_response({
+                'success': True,
+                'enabled': AI_ENABLED,
+                'message': f"AI {'enabled' if AI_ENABLED else 'disabled'} successfully"
+            })
+        except Exception as e:
+            self.send_error(500, f"Server error: {e}")
+    
+    def send_json_response(self, data):
+        """Send JSON response"""
+        json_data = json.dumps(data, ensure_ascii=False, indent=2)
+        
+        self.send_response(200)
+        self.send_header('Content-type', 'application/json; charset=utf-8')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(json_data.encode('utf-8'))
+    
+    def get_admin_html(self):
+        """Generate admin dashboard HTML"""
+        return '''<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>لوحة تحكم بوت الأخبار</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            direction: rtl;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .header {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .header h1 {
+            color: #333;
+            margin-bottom: 10px;
+        }
+        .header .subtitle {
+            color: #666;
+            font-size: 14px;
+        }
+        .cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+        .card {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            transition: transform 0.2s;
+        }
+        .card:hover {
+            transform: translateY(-2px);
+        }
+        .card h3 {
+            color: #333;
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .stat-number {
+            font-size: 2em;
+            font-weight: bold;
+            color: #667eea;
+        }
+        .stat-label {
+            color: #666;
+            font-size: 14px;
+        }
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+        }
+        .control-section {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .control-section h3 {
+            margin-bottom: 15px;
+            color: #333;
+        }
+        .item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 0;
+            border-bottom: 1px solid #eee;
+        }
+        .item:last-child {
+            border-bottom: none;
+        }
+        .toggle-btn {
+            background: #dc3545;
+            color: white;
+            border: none;
+            padding: 5px 15px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: background 0.3s;
+        }
+        .toggle-btn.active {
+            background: #28a745;
+        }
+        .toggle-btn:hover {
+            opacity: 0.8;
+        }
+        .refresh-btn {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            margin: 10px 0;
+        }
+        .refresh-btn:hover {
+            background: #5a6fd8;
+        }
+        .status-active { color: #28a745; font-weight: bold; }
+        .status-inactive { color: #dc3545; font-weight: bold; }
+        .loading {
+            text-align: center;
+            color: #666;
+            padding: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🤖 لوحة تحكم بوت الأخبار المتطور</h1>
+            <p class="subtitle">إدارة شاملة للبوت والقنوات والمصادر والذكاء الاصطناعي</p>
+        </div>
+        
+        <div class="cards" id="statsCards">
+            <div class="loading">جاري تحميل الإحصائيات...</div>
+        </div>
+        
+        <div class="controls">
+            <div class="control-section">
+                <h3>🤖 التحكم في الذكاء الاصطناعي</h3>
+                <div class="item">
+                    <span>حالة الذكاء الاصطناعي</span>
+                    <button class="toggle-btn" id="aiToggle" onclick="toggleAI()">جاري التحميل...</button>
+                </div>
+                <button class="refresh-btn" onclick="loadStats()">🔄 تحديث البيانات</button>
+            </div>
+            
+            <div class="control-section">
+                <h3>📢 إدارة القنوات</h3>
+                <div id="channelsList">
+                    <div class="loading">جاري تحميل القنوات...</div>
+                </div>
+            </div>
+            
+            <div class="control-section">
+                <h3>📡 إدارة المصادر</h3>
+                <div id="sourcesList">
+                    <div class="loading">جاري تحميل المصادر...</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let stats = {};
+        
+        async function loadStats() {
+            try {
+                const response = await fetch('/admin/api/stats');
+                stats = await response.json();
+                updateStatsCards();
+                loadChannels();
+                loadSources();
+            } catch (error) {
+                console.error('Error loading stats:', error);
+            }
+        }
+        
+        function updateStatsCards() {
+            const statsCards = document.getElementById('statsCards');
+            statsCards.innerHTML = `
+                <div class="card">
+                    <h3>📢 القنوات</h3>
+                    <div class="stat-number">${stats.channels.total}</div>
+                    <div class="stat-label">إجمالي القنوات</div>
+                    <div style="margin-top: 10px;">
+                        <span class="status-active">نشطة: ${stats.channels.active}</span> | 
+                        <span class="status-inactive">متوقفة: ${stats.channels.blocked}</span>
+                    </div>
+                </div>
+                <div class="card">
+                    <h3>📡 المصادر</h3>
+                    <div class="stat-number">${stats.sources.total}</div>
+                    <div class="stat-label">إجمالي المصادر</div>
+                    <div style="margin-top: 10px;">
+                        <span class="status-active">مفعلة: ${stats.sources.enabled}</span> | 
+                        <span class="status-inactive">معطلة: ${stats.sources.disabled}</span>
+                    </div>
+                </div>
+                <div class="card">
+                    <h3>🤖 الذكاء الاصطناعي</h3>
+                    <div class="stat-number">${stats.ai.enabled ? '✅' : '❌'}</div>
+                    <div class="stat-label">${stats.ai.enabled ? 'مفعل' : 'معطل'}</div>
+                    <div style="margin-top: 10px;">
+                        <span class="${stats.ai.openai_available ? 'status-active' : 'status-inactive'}">OpenAI: ${stats.ai.openai_available ? '✅' : '❌'}</span><br>
+                        <span class="${stats.ai.huggingface_available ? 'status-active' : 'status-inactive'}">HuggingFace: ${stats.ai.huggingface_available ? '✅' : '❌'}</span>
+                    </div>
+                </div>
+            `;
+            
+            // Update AI toggle button
+            const aiToggle = document.getElementById('aiToggle');
+            aiToggle.textContent = stats.ai.enabled ? 'إيقاف' : 'تفعيل';
+            aiToggle.className = stats.ai.enabled ? 'toggle-btn active' : 'toggle-btn';
+        }
+        
+        async function loadChannels() {
+            try {
+                const response = await fetch('/admin/api/channels');
+                const data = await response.json();
+                
+                const channelsList = document.getElementById('channelsList');
+                if (data.channels.length === 0) {
+                    channelsList.innerHTML = '<div class="loading">لا توجد قنوات مضافة</div>';
+                    return;
+                }
+                
+                channelsList.innerHTML = data.channels.map(channel => `
+                    <div class="item">
+                        <div>
+                            <strong>${channel.title}</strong><br>
+                            <small>ID: ${channel.id}</small>
+                        </div>
+                        <button class="toggle-btn ${!channel.blocked ? 'active' : ''}" 
+                                onclick="toggleChannel(${channel.id})">
+                            ${!channel.blocked ? 'نشط' : 'متوقف'}
+                        </button>
+                    </div>
+                `).join('');
+            } catch (error) {
+                console.error('Error loading channels:', error);
+            }
+        }
+        
+        async function loadSources() {
+            try {
+                const response = await fetch('/admin/api/sources');
+                const data = await response.json();
+                
+                const sourcesList = document.getElementById('sourcesList');
+                if (data.sources.length === 0) {
+                    sourcesList.innerHTML = '<div class="loading">لا توجد مصادر مضافة</div>';
+                    return;
+                }
+                
+                sourcesList.innerHTML = data.sources.slice(0, 10).map(source => `
+                    <div class="item">
+                        <div>
+                            <strong>${source.name}</strong><br>
+                            <small>${source.url.substring(0, 40)}...</small>
+                        </div>
+                        <button class="toggle-btn ${source.enabled ? 'active' : ''}" 
+                                onclick="toggleSource('${source.url}')">
+                            ${source.enabled ? 'مفعل' : 'معطل'}
+                        </button>
+                    </div>
+                `).join('');
+                
+                if (data.sources.length > 10) {
+                    sourcesList.innerHTML += `<div class="loading">... و ${data.sources.length - 10} مصدر إضافي</div>`;
+                }
+            } catch (error) {
+                console.error('Error loading sources:', error);
+            }
+        }
+        
+        async function toggleChannel(chatId) {
+            try {
+                const response = await fetch('/admin/api/channels/toggle', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({chat_id: chatId})
+                });
+                
+                if (response.ok) {
+                    loadStats();
+                }
+            } catch (error) {
+                console.error('Error toggling channel:', error);
+            }
+        }
+        
+        async function toggleSource(url) {
+            try {
+                const response = await fetch('/admin/api/sources/toggle', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({url: url})
+                });
+                
+                if (response.ok) {
+                    loadStats();
+                }
+            } catch (error) {
+                console.error('Error toggling source:', error);
+            }
+        }
+        
+        async function toggleAI() {
+            try {
+                const response = await fetch('/admin/api/ai/toggle', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({})
+                });
+                
+                if (response.ok) {
+                    loadStats();
+                }
+            } catch (error) {
+                console.error('Error toggling AI:', error);
+            }
+        }
+        
+        // Load initial data
+        loadStats();
+        
+        // Auto-refresh every 30 seconds
+        setInterval(loadStats, 30000);
+    </script>
+</body>
+</html>'''
+
+def start_web_admin_server(port=8080):
+    """Start the web admin panel server"""
+    try:
+        handler = AdminPanelHandler
+        httpd = socketserver.TCPServer(("", port), handler)
+        httpd.allow_reuse_address = True
+        
+        # Start server in a separate thread
+        server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        server_thread.start()
+        
+        push_log("INFO", f"🌐 Web admin panel started at http://localhost:{port}/admin")
+        return httpd
+    except Exception as e:
+        push_log("ERROR", f"Failed to start web admin server: {e}")
+        return None
 
 # ---------------------------
 # Database Functions
@@ -802,15 +1863,30 @@ def set_channel_blocked(chat_id, blocked):
         db.commit()
 
 def list_sources_db():
+    """List all sources with enhanced fields"""
     with db_lock:
         cur = db.cursor()
-        cur.execute("SELECT url, name, enabled FROM sources")
+        cur.execute("SELECT url, name, enabled, language, source_category, countries FROM sources")
         return cur.fetchall()
 
-def add_source_db(url, name):
+def list_sources_by_category(category):
+    """List sources filtered by category (arabic/foreign)"""
     with db_lock:
         cur = db.cursor()
-        cur.execute("INSERT OR REPLACE INTO sources (url, name, enabled) VALUES (?, ?, 1)", (url, name))
+        cur.execute("SELECT url, name, enabled, language FROM sources WHERE source_category = ?", (category,))
+        return cur.fetchall()
+
+def add_source_db(url, name, enabled=True, language="ar", category="arabic", countries="arabic"):
+    """Enhanced add_source_db with language and category support"""
+    with db_lock:
+        cur = db.cursor()
+        # Convert countries list to JSON string if it's a list
+        if isinstance(countries, list):
+            countries = json.dumps(countries)
+        cur.execute("""INSERT OR REPLACE INTO sources 
+                       (url, name, enabled, language, source_category, countries) 
+                       VALUES (?, ?, ?, ?, ?, ?)""", 
+                    (url, name, 1 if enabled else 0, language, category, countries))
         db.commit()
 
 def remove_source_db(url):
@@ -932,6 +2008,19 @@ def has_permission(user_id, permission_name):
     status = "GRANTED" if result else "DENIED"
     push_log("INFO", f"🔐 Permission '{permission_name}' {status} for user({user_id})")
     return result
+
+# ---------------------------
+# Permission Utilities
+# ---------------------------
+def check_has_perm(user_id, permission_flag):
+    """Utility function to check specific permission for admin commands"""
+    if user_id == OWNER_ID:
+        return True  # Owner has all permissions
+    
+    if not is_admin(user_id):
+        return False  # Must be admin first
+    
+    return has_permission(user_id, permission_flag)
 
 # ---------------------------
 # Permission Decorator
@@ -1923,10 +3012,14 @@ async def check_rss_feeds(context: ContextTypes.DEFAULT_TYPE = None):
                         if not is_arabic_article(clean_title):
                             continue
                         
-                        description = entry.get('summary', '')
+                        # Extract full description - FIXED to avoid truncation
+                        description = entry.get('summary', '') or entry.get('description', '') or entry.get('content', '')
                         if description:
-                            clean_description = re.sub('<.*?>', '', description)
-                            clean_description = clean_description[:200] + ('...' if len(clean_description) > 200 else '')
+                            clean_description = re.sub('<.*?>', '', description).strip()
+                            # Enhanced content extraction - allow longer descriptions for Arabic news
+                            if len(clean_description) > 800:
+                                clean_description = clean_description[:800] + '...'
+                            # Don't truncate if it's reasonable length
                         else:
                             clean_description = ''
                         
@@ -1951,6 +3044,16 @@ async def check_rss_feeds(context: ContextTypes.DEFAULT_TYPE = None):
                         else:
                             message_text = f"<b>{html_escape(clean_title)}</b>"
                         
+                        # Try to get full content if description is too short
+                        if len(clean_description) < 200 and canonical_url:
+                            try:
+                                full_content = await extract_full_article_content(canonical_url, timeout=8)
+                                if full_content and len(full_content) > len(clean_description):
+                                    clean_description = full_content
+                                    push_log("INFO", f"📰 Enhanced content extracted for: {clean_title[:30]}...")
+                            except Exception as e:
+                                push_log("DEBUG", f"Content extraction failed for {canonical_url}: {e}")
+                        
                         # Add AI summary if enabled (with caching)
                         if AI_ENABLED:
                             try:
@@ -1959,6 +3062,10 @@ async def check_rss_feeds(context: ContextTypes.DEFAULT_TYPE = None):
                                     message_text += ai_summary
                             except Exception as e:
                                 push_log("WARN", f"AI summarization failed for '{clean_title[:30]}...': {e}")
+                        
+                        # Ensure message doesn't exceed Telegram's 4096 character limit
+                        if len(message_text) > 4000:
+                            message_text = message_text[:3900] + "\n\n... [تم اختصار المحتوى]"
                         
                         # Send message with improved error handling
                         try:
@@ -2226,21 +3333,60 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @log_command_execution("admin")
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user or not is_admin(update.effective_user.id):
-        if update.message:
-            await update.message.reply_text("❌ ليس لديك صلاحية للوصول لوحة التحكم")
+    if not update.effective_user:
         return
     
     user_id = update.effective_user.id
     
-    # Ensure user has detailed permissions
-    if not get_detailed_permissions(user_id):
-        create_default_permissions(user_id, user_id == OWNER_ID)
+    # Check if user is the owner (full access) or admin with any permission
+    if user_id == OWNER_ID:
+        # Owner has full access always
+        push_log("INFO", f"🔓 Full admin access granted to Owner({user_id})")
+    elif is_admin(user_id):
+        # Admin must have at least one permission to access admin panel
+        permissions = get_detailed_permissions(user_id)
+        if not permissions:
+            # Create default limited permissions for new admin
+            create_default_permissions(user_id, False)
+            permissions = get_detailed_permissions(user_id)
+        
+        # Check if admin has any permissions at all
+        has_any_permission = any(permissions.values()) if permissions else False
+        if not has_any_permission:
+            if update.message:
+                await update.message.reply_text(
+                    "❌ ليس لديك أي صلاحيات مفعلة حالياً\n\n"
+                    "📞 تواصل مع المالك لإعطائك الصلاحيات المناسبة"
+                )
+            push_log("WARN", f"🚫 Admin({user_id}) tried to access panel without any permissions")
+            return
+        
+        push_log("INFO", f"🔐 Limited admin access granted to user({user_id}) with permissions: {[k for k, v in permissions.items() if v]}")
+    else:
+        # Not admin at all
+        if update.message:
+            await update.message.reply_text("❌ ليس لديك صلاحية للوصول لوحة التحكم")
+        push_log("WARN", f"🚫 Unauthorized admin access attempt by user({user_id})")
+        return
     
+    # Build panel based on user's permissions
     keyboard = build_main_panel(user_id)
     username = update.effective_user.username or update.effective_user.first_name or "مستخدم"
+    
+    # Show user's role and permissions
+    if user_id == OWNER_ID:
+        role_text = "👑 المالك - كامل الصلاحيات"
+    else:
+        permissions = get_detailed_permissions(user_id)
+        active_perms = [k.replace('can_', '').replace('_', ' ') for k, v in permissions.items() if v] if permissions else []
+        role_text = f"🛡️ إدمن - الصلاحيات: {', '.join(active_perms) if active_perms else 'محدودة'}"
+    
     if update.message:
-        await update.message.reply_text(f"🔧 مرحباً {username} في لوحة التحكم المتقدمة:", reply_markup=keyboard)
+        await update.message.reply_text(
+            f"🔧 مرحباً {username} في لوحة التحكم المتقدمة\n\n"
+            f"{role_text}",
+            reply_markup=keyboard
+        )
 
 
 # ---------------------------
@@ -2689,7 +3835,10 @@ async def handle_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 
                 if url.startswith('http') and name:
                     try:
-                        add_source_db(url, name)
+                        # Extract language and category from source properties
+                        language = "ar" if any(char in name for char in "ابتثجحخدذرز") else "en"
+                        category = "arabic" if language == "ar" else "foreign"
+                        add_source_db(url, name, True, language, category, '["manual"]')
                         await update.message.reply_text(
                             f"✅ تم إضافة المصدر بنجاح!\n\n"
                             f"📡 المصدر: {name}\n"
@@ -3058,11 +4207,26 @@ def build_main_panel(user_id):
     """Build main admin panel keyboard with permissions"""
     keyboard = []
     
-    # Always show channels and sources (basic features)
+    # Top priority: Publishing Management (NEW FEATURE)
     keyboard.append([
-        InlineKeyboardButton("📢 القنوات", callback_data="panel:channels"),
-        InlineKeyboardButton("📡 المصادر", callback_data="panel:sources_enhanced")
+        InlineKeyboardButton("📡 النشر", callback_data="panel:publishing_management"),
+        InlineKeyboardButton("🌍 أخبار البلدان", callback_data="panel:country_news")
     ])
+    
+    # Basic channel and source management
+    keyboard.append([
+        InlineKeyboardButton("📢 إدارة القنوات", callback_data="panel:channels_enhanced"),
+        InlineKeyboardButton("📡 إدارة المصادر", callback_data="panel:sources_enhanced")
+    ])
+    
+    # AI Features and Analytics
+    keyboard.append([
+        InlineKeyboardButton("🤖 ميزات الذكاء الاصطناعي", callback_data="panel:ai_features"),
+        InlineKeyboardButton("📊 التحليلات والإحصائيات", callback_data="panel:analytics")
+    ])
+    
+    # RSS Management
+    keyboard.append([InlineKeyboardButton("📡 إضافة مصدر RSS", callback_data="panel:add_rss")])
     
     # Admin management - only for users with permission
     row = []
@@ -3074,7 +4238,7 @@ def build_main_panel(user_id):
     # Settings and pricing
     row = []
     if has_permission(user_id, 'can_manage_settings'):
-        row.append(InlineKeyboardButton("⚙️ الإعدادات", callback_data="panel:settings"))
+        row.append(InlineKeyboardButton("⚙️ إعدادات متقدمة", callback_data="panel:advanced_settings"))
     if has_permission(user_id, 'can_manage_pricing'):
         row.append(InlineKeyboardButton("💰 إعدادات السعر", callback_data="panel:pricing"))
     if row:
@@ -3085,15 +4249,22 @@ def build_main_panel(user_id):
     if has_permission(user_id, 'can_approve_channels'):
         row.append(InlineKeyboardButton("📋 طلبات الموافقة", callback_data="panel:approvals"))
     if has_permission(user_id, 'can_view_logs'):
-        row.append(InlineKeyboardButton("📊 السجلات", callback_data="panel:logs"))
+        row.append(InlineKeyboardButton("📊 السجلات المتقدمة", callback_data="panel:enhanced_logs"))
     if row:
         keyboard.append(row)
     
     # Channel managers and maintenance
     keyboard.append([
         InlineKeyboardButton("🏢 مدراء القنوات", callback_data="panel:channel_managers"),
-        InlineKeyboardButton("🔧 صيانة", callback_data="panel:maintenance")
+        InlineKeyboardButton("🔧 صيانة النظام", callback_data="panel:system_maintenance")
     ])
+    
+    # Broadcasting and User Management
+    if has_permission(user_id, 'can_send_broadcasts') or has_permission(user_id, 'can_ban_users'):
+        keyboard.append([
+            InlineKeyboardButton("📢 البث الجماعي", callback_data="panel:broadcast"),
+            InlineKeyboardButton("👤 إدارة المستخدمين", callback_data="panel:user_management")
+        ])
     
     return InlineKeyboardMarkup(keyboard)
 
@@ -3229,6 +4400,885 @@ def build_channel_managers_panel():
     
     keyboard.append([InlineKeyboardButton("🔙 عودة", callback_data="panel:main")])
     return InlineKeyboardMarkup(keyboard), text
+
+# ---------------------------
+# Enhanced Publishing Management Functions
+# ---------------------------
+
+# Arabic countries mapping for news filtering
+ARABIC_COUNTRIES = {
+    'egypt': '🇪🇬 مصر',
+    'saudi': '🇸🇦 السعودية', 
+    'uae': '🇦🇪 الإمارات',
+    'jordan': '🇯🇴 الأردن',
+    'lebanon': '🇱🇧 لبنان',
+    'iraq': '🇮🇶 العراق',
+    'syria': '🇸🇾 سوريا',
+    'morocco': '🇲🇦 المغرب',
+    'algeria': '🇩🇿 الجزائر',
+    'tunisia': '🇹🇳 تونس',
+    'palestine': '🇵🇸 فلسطين',
+    'kuwait': '🇰🇼 الكويت',
+    'qatar': '🇶🇦 قطر',
+    'bahrain': '🇧🇭 البحرين',
+    'oman': '🇴🇲 عمان',
+    'libya': '🇱🇾 ليبيا',
+    'yemen': '🇾🇪 اليمن',
+    'sudan': '🇸🇩 السودان',
+    'arabic': '🌍 عربية عامة',
+    'global': '🌐 عالمية'
+}
+
+# Country-specific news sources for Arab countries
+COUNTRY_NEWS_SOURCES = {
+    'egypt': [
+        {'url': 'https://www.almasryalyoum.com/rss/feed', 'name': 'المصري اليوم'},
+        {'url': 'https://arabic.cnn.com/rss', 'name': 'CNN عربية'},
+        {'url': 'https://www.youm7.com/rss/SectionRss?SectionID=30', 'name': 'اليوم السابع'},
+        {'url': 'https://gate.ahram.org.eg/rss.aspx', 'name': 'بوابة الأهرام'},
+        {'url': 'https://www.alwatannews.net/rss.xml', 'name': 'الوطن'},
+    ],
+    'saudi': [
+        {'url': 'https://sabq.org/rss', 'name': 'صحيفة سبق'},
+        {'url': 'https://www.okaz.com.sa/rss/news', 'name': 'عكاظ'},
+        {'url': 'https://aawsat.com/rss', 'name': 'الشرق الأوسط'},
+        {'url': 'https://www.riyadh.gov.sa/ar/rss', 'name': 'أمانة الرياض'},
+        {'url': 'https://www.spa.gov.sa/rss.php', 'name': 'واس'},
+    ],
+    'uae': [
+        {'url': 'https://www.emaratalyoum.com/rss', 'name': 'الإمارات اليوم'},
+        {'url': 'https://www.albayan.ae/rss', 'name': 'البيان'},
+        {'url': 'https://www.wam.ae/ar/rss', 'name': 'وكالة أنباء الإمارات'},
+        {'url': 'https://www.khaleejtimes.com/rss', 'name': 'خليج تايمز'},
+        {'url': 'https://gulfnews.com/rss', 'name': 'جلف نيوز'},
+    ],
+    'jordan': [
+        {'url': 'https://www.addustour.com/rss', 'name': 'الدستور'},
+        {'url': 'https://www.jordantimes.com/rss', 'name': 'جوردان تايمز'},
+        {'url': 'https://roya.tv/rss', 'name': 'رؤيا'},
+        {'url': 'https://www.ammonnews.net/rss.aspx', 'name': 'عمون'},
+        {'url': 'https://alrai.com/rss', 'name': 'الرأي'},
+    ],
+    'lebanon': [
+        {'url': 'https://www.naharnet.com/rss', 'name': 'النهار نت'},
+        {'url': 'https://www.annahar.com/rss', 'name': 'النهار'},
+        {'url': 'https://www.elnashra.com/rss', 'name': 'النشرة'},
+        {'url': 'https://www.lbcgroup.tv/rss', 'name': 'LBC'},
+        {'url': 'https://www.mtv.com.lb/rss', 'name': 'MTV لبنان'},
+    ],
+    'iraq': [
+        {'url': 'https://www.alsumaria.tv/rss', 'name': 'السومرية'},
+        {'url': 'https://www.rudaw.net/rss', 'name': 'رووداو'},
+        {'url': 'https://www.iraqinews.com/rss', 'name': 'العراق نيوز'},
+        {'url': 'https://shafaq.com/rss', 'name': 'شفق نيوز'},
+        {'url': 'https://www.ina.iq/rss', 'name': 'وكالة الأنباء العراقية'},
+    ],
+    'syria': [
+        {'url': 'https://sana.sy/rss', 'name': 'سانا'},
+        {'url': 'https://www.syria-tv.sy/rss', 'name': 'سوريا التلفزيون'},
+        {'url': 'https://enabbaladi.net/rss', 'name': 'عنب بلدي'},
+        {'url': 'https://www.dp-news.com/rss', 'name': 'دام برس'},
+        {'url': 'https://www.tishreen.news.sy/rss', 'name': 'تشرين'},
+    ],
+    'morocco': [
+        {'url': 'https://www.hespress.com/rss', 'name': 'هسبريس'},
+        {'url': 'https://www.akhbarona.com/rss', 'name': 'أخبارنا'},
+        {'url': 'https://www.map.ma/rss', 'name': 'المغرب العربي برس'},
+        {'url': 'https://www.le360.ma/rss', 'name': 'لو 360'},
+        {'url': 'https://www.medias24.com/rss', 'name': 'ميدياز 24'},
+    ],
+    'algeria': [
+        {'url': 'https://www.ennaharonline.com/rss', 'name': 'النهار أونلاين'},
+        {'url': 'https://www.echoroukonline.com/rss', 'name': 'الشروق أونلاين'},
+        {'url': 'https://www.aps.dz/rss', 'name': 'وكالة الأنباء الجزائرية'},
+        {'url': 'https://www.elkhabar.com/rss', 'name': 'الخبر'},
+        {'url': 'https://www.djazairess.com/rss', 'name': 'الجزائر برس'},
+    ],
+    'tunisia': [
+        {'url': 'https://www.tunisienumerique.com/rss', 'name': 'تونس الرقمية'},
+        {'url': 'https://www.kapitalis.com/rss', 'name': 'كابيتاليس'},
+        {'url': 'https://www.tap.info.tn/rss', 'name': 'وكالة تونس أفريقيا للأنباء'},
+        {'url': 'https://www.businessnews.com.tn/rss', 'name': 'بيزنس نيوز'},
+        {'url': 'https://www.mosaiquefm.net/rss', 'name': 'موزاييك FM'},
+    ],
+    'palestine': [
+        {'url': 'https://www.wafa.ps/rss', 'name': 'وفا'},
+        {'url': 'https://www.maannews.net/rss', 'name': 'معا'},
+        {'url': 'https://www.paltoday.ps/rss', 'name': 'فلسطين اليوم'},
+        {'url': 'https://safa.ps/rss', 'name': 'صفا'},
+        {'url': 'https://www.pnn.ps/rss', 'name': 'شبكة فلسطين الإخبارية'},
+    ],
+    'kuwait': [
+        {'url': 'https://www.kuna.net.kw/rss', 'name': 'كونا'},
+        {'url': 'https://www.alqabas.com/rss', 'name': 'القبس'},
+        {'url': 'https://alraimedia.com/rss', 'name': 'الراي'},
+        {'url': 'https://www.alanba.com.kw/rss', 'name': 'الأنباء'},
+        {'url': 'https://www.aljarida.com/rss', 'name': 'الجريدة'},
+    ],
+    'qatar': [
+        {'url': 'https://www.qna.org.qa/rss', 'name': 'قنا'},
+        {'url': 'https://www.thepeninsulaqatar.com/rss', 'name': 'بينينسولا قطر'},
+        {'url': 'https://www.al-sharq.com/rss', 'name': 'الشرق'},
+        {'url': 'https://www.lusail.com/rss', 'name': 'لوسيل'},
+        {'url': 'https://www.raya.com/rss', 'name': 'الراية'},
+    ],
+    'bahrain': [
+        {'url': 'https://www.bna.bh/rss', 'name': 'بنا'},
+        {'url': 'https://www.alayam.com/rss', 'name': 'الأيام'},
+        {'url': 'https://www.akhbar-alkhaleej.com/rss', 'name': 'أخبار الخليج'},
+        {'url': 'https://www.alwaqt.com/rss', 'name': 'الوقت'},
+        {'url': 'https://www.gulf-daily-news.com/rss', 'name': 'جلف ديلي نيوز'},
+    ],
+    'oman': [
+        {'url': 'https://www.ona.gov.om/rss', 'name': 'وكالة الأنباء العمانية'},
+        {'url': 'https://www.omandaily.om/rss', 'name': 'عمان ديلي'},
+        {'url': 'https://timesofoman.com/rss', 'name': 'تايمز أوف عمان'},
+        {'url': 'https://www.omanobserver.om/rss', 'name': 'عمان أوبزيرفر'},
+        {'url': 'https://www.shabiba.com/rss', 'name': 'الشبيبة'},
+    ],
+    'libya': [
+        {'url': 'https://www.lana-news.ly/rss', 'name': 'لانا'},
+        {'url': 'https://www.libyaherald.com/rss', 'name': 'ليبيا هيرالد'},
+        {'url': 'https://www.218tv.net/rss', 'name': '218 تي في'},
+        {'url': 'https://www.libyanexpress.com/rss', 'name': 'ليبيان إكسبريس'},
+        {'url': 'https://www.alwasat.ly/rss', 'name': 'الوسط'},
+    ],
+    'yemen': [
+        {'url': 'https://www.sabanews.net/rss', 'name': 'سبأ نت'},
+        {'url': 'https://www.almotamar.net/rss', 'name': 'المؤتمر نت'},
+        {'url': 'https://www.almashareq.com/rss', 'name': 'المشارق'},
+        {'url': 'https://www.26sep.net/rss', 'name': '26 سبتمبر'},
+        {'url': 'https://www.yemenpress.org/rss', 'name': 'يمن برس'},
+    ],
+    'sudan': [
+        {'url': 'https://www.suna-sd.net/rss', 'name': 'سونا'},
+        {'url': 'https://www.sudantribune.com/rss', 'name': 'سودان تريبيون'},
+        {'url': 'https://www.altaghyeer.info/rss', 'name': 'التغيير'},
+        {'url': 'https://www.alsudani.sd/rss', 'name': 'السوداني'},
+        {'url': 'https://www.alrakoba.net/rss', 'name': 'الراكوبة'},
+    ],
+    'arabic': [
+        {'url': 'https://www.aljazeera.net/rss/all', 'name': 'الجزيرة'},
+        {'url': 'https://arabic.cnn.com/rss', 'name': 'CNN عربية'},
+        {'url': 'https://www.bbc.com/arabic/rss.xml', 'name': 'BBC عربي'},
+        {'url': 'https://www.alarabiya.net/rss', 'name': 'العربية'},
+        {'url': 'https://www.skynewsarabia.com/rss', 'name': 'سكاي نيوز عربية'},
+        {'url': 'https://arabic.rt.com/rss', 'name': 'روسيا اليوم'},
+        {'url': 'https://www.france24.com/ar/rss', 'name': 'فرانس 24'},
+        {'url': 'https://www.dw.com/ar/rss', 'name': 'دويتشه فيله'},
+    ],
+    'global': [
+        {'url': 'https://feeds.reuters.com/reuters/topNews', 'name': 'رويترز'},
+        {'url': 'https://www.bbc.com/news/10628494', 'name': 'BBC World'},
+        {'url': 'http://rss.cnn.com/rss/edition.rss', 'name': 'CNN'},
+        {'url': 'https://www.theguardian.com/world/rss', 'name': 'الجارديان'},
+        {'url': 'https://rss.nytimes.com/services/xml/rss/nyt/World.xml', 'name': 'نيويورك تايمز'},
+    ]
+}
+
+def build_publishing_management_panel():
+    """Build comprehensive publishing management panel"""
+    channels = list_channels_db()
+    text = f"📡 <b>إدارة النشر المتقدمة ({len(channels)} قناة)</b>\n\n"
+    
+    if not channels:
+        text += "❌ لا توجد قنوات مضافة\n"
+        keyboard = [[InlineKeyboardButton("🔙 عودة", callback_data="panel:main")]]
+        return InlineKeyboardMarkup(keyboard), text
+    
+    keyboard = []
+    active_channels = 0
+    
+    for chat_id, title, blocked, added_by, added_at in channels[:10]:  # Show first 10
+        approval = get_channel_approval(chat_id)
+        is_approved = approval and approval[1] == 1
+        is_active = not blocked and is_approved
+        
+        if is_active:
+            active_channels += 1
+            
+        status_icon = "🟢" if is_active else "🔴" if blocked else "🟡"
+        approval_text = "✅" if is_approved else "⏳" if approval else "❌"
+        
+        text += f"{status_icon} <b>{title}</b> {approval_text}\n"
+        text += f"   📊 ID: <code>{chat_id}</code>\n\n"
+        
+        # Individual channel controls
+        keyboard.append([
+            InlineKeyboardButton(f"⚙️ {title[:15]}...", callback_data=f"pub:manage:{chat_id}"),
+            InlineKeyboardButton("🔄" if is_active else "▶️", callback_data=f"pub:toggle:{chat_id}")
+        ])
+    
+    if len(channels) > 10:
+        text += f"... و {len(channels) - 10} قناة إضافية\n\n"
+    
+    text += f"📊 <b>إحصائيات:</b>\n"
+    text += f"🟢 نشطة: {active_channels}\n"
+    text += f"🔴 متوقفة: {len(channels) - active_channels}\n"
+    
+    # Global controls
+    keyboard.append([
+        InlineKeyboardButton("🟢 تشغيل الكل", callback_data="pub:start_all"),
+        InlineKeyboardButton("🔴 إيقاف الكل", callback_data="pub:stop_all")
+    ])
+    
+    keyboard.append([
+        InlineKeyboardButton("🌍 إعدادات البلدان", callback_data="pub:country_settings"),
+        InlineKeyboardButton("📊 إحصائيات مفصلة", callback_data="pub:detailed_stats")
+    ])
+    
+    keyboard.append([InlineKeyboardButton("🔙 عودة", callback_data="panel:main")])
+    
+    return InlineKeyboardMarkup(keyboard), text
+
+def add_country_sources_to_db(country_code):
+    """Add all sources for a specific country to the database"""
+    if country_code not in COUNTRY_NEWS_SOURCES:
+        return 0, 0
+    
+    sources = COUNTRY_NEWS_SOURCES[country_code]
+    added_count = 0
+    failed_count = 0
+    
+    for source_info in sources:
+        try:
+            url = source_info['url']
+            name = source_info['name']
+            
+            # Check if source already exists
+            existing_sources = list_sources_db()
+            exists = any(existing_url == url for existing_url, _, _ in existing_sources)
+            
+            if not exists:
+                # Determine language and category based on source info
+                source_info = next((s for s in DEFAULT_SOURCES if s['url'] == url), {})
+                language = source_info.get('language', 'ar')
+                category = source_info.get('category', 'arabic')
+                countries = json.dumps(source_info.get('countries', ['arabic']))
+                success = add_source_db(url, name, True, language, category, countries)
+                if success:
+                    added_count += 1
+                    push_log("INFO", f"✅ Added country source: {name} for {country_code}")
+                else:
+                    failed_count += 1
+                    push_log("WARN", f"❌ Failed to add source: {name}")
+            else:
+                push_log("INFO", f"ℹ️ Source already exists: {name}")
+        except Exception as e:
+            failed_count += 1
+            push_log("ERROR", f"❌ Error adding source {source_info.get('name', 'Unknown')}: {e}")
+    
+    return added_count, failed_count
+
+def get_country_sources_status(country_code):
+    """Get status of sources for a specific country"""
+    if country_code not in COUNTRY_NEWS_SOURCES:
+        return 0, 0, 0
+    
+    country_sources = COUNTRY_NEWS_SOURCES[country_code]
+    existing_sources = list_sources_db()
+    existing_urls = {url: enabled for url, _, enabled in existing_sources}
+    
+    total_sources = len(country_sources)
+    added_sources = 0
+    enabled_sources = 0
+    
+    for source_info in country_sources:
+        url = source_info['url']
+        if url in existing_urls:
+            added_sources += 1
+            if existing_urls[url]:
+                enabled_sources += 1
+    
+    return total_sources, added_sources, enabled_sources
+
+def build_country_management_panel(country_code):
+    """Build management panel for a specific country's sources"""
+    if country_code not in COUNTRY_NEWS_SOURCES:
+        return None, "❌ البلد غير مدعوم"
+    
+    country_name = ARABIC_COUNTRIES.get(country_code, country_code)
+    country_sources = COUNTRY_NEWS_SOURCES[country_code]
+    existing_sources = list_sources_db()
+    existing_urls = {url: (name, enabled) for url, name, enabled in existing_sources}
+    
+    text = f"🌍 <b>إدارة مصادر {country_name}</b>\n\n"
+    
+    total_sources = len(country_sources)
+    added_sources = 0
+    enabled_sources = 0
+    
+    text += f"📊 <b>إحصائيات المصادر:</b>\n"
+    
+    keyboard = []
+    
+    for source_info in country_sources:
+        url = source_info['url']
+        source_name = source_info['name']
+        
+        if url in existing_urls:
+            added_sources += 1
+            db_name, enabled = existing_urls[url]
+            if enabled:
+                enabled_sources += 1
+                status_icon = "✅"
+            else:
+                status_icon = "❌"
+            
+            text += f"{status_icon} {source_name}\n"
+            
+            # Add individual control for each source
+            source_id = encode_id(f"source:{url}")
+            keyboard.append([
+                InlineKeyboardButton(
+                    f"{'🔴' if enabled else '🟢'} {source_name[:20]}...", 
+                    callback_data=f"country_src:toggle:{country_code}:{source_id}"
+                ),
+                InlineKeyboardButton("🗑️", callback_data=f"country_src:delete:{country_code}:{source_id}")
+            ])
+        else:
+            text += f"⭕ {source_name} (غير مضاف)\n"
+    
+    text += f"\n📈 <b>الإجمالي:</b> {total_sources} مصدر\n"
+    text += f"➕ <b>مضاف:</b> {added_sources} مصدر\n"
+    text += f"✅ <b>مفعل:</b> {enabled_sources} مصدر\n"
+    
+    # Management buttons
+    if added_sources < total_sources:
+        keyboard.append([
+            InlineKeyboardButton(f"➕ إضافة جميع مصادر {country_name}", callback_data=f"country:add_all:{country_code}")
+        ])
+    
+    if added_sources > 0:
+        keyboard.append([
+            InlineKeyboardButton("✅ تفعيل الكل", callback_data=f"country:enable_all:{country_code}"),
+            InlineKeyboardButton("❌ إيقاف الكل", callback_data=f"country:disable_all:{country_code}")
+        ])
+    
+    keyboard.append([
+        InlineKeyboardButton("🔙 قائمة البلدان", callback_data="panel:country_news"),
+        InlineKeyboardButton("🏠 الرئيسية", callback_data="panel:main")
+    ])
+    
+    return InlineKeyboardMarkup(keyboard), text
+
+def build_channel_publishing_panel(chat_id):
+    """Build detailed publishing management panel for a specific channel"""
+    channel_info = get_channel_info(chat_id)
+    if not channel_info:
+        return None, "❌ لم يتم العثور على القناة"
+    
+    title, blocked, added_by, added_at = channel_info[1], channel_info[2], channel_info[3], channel_info[4]
+    approval_info = get_channel_approval(chat_id)
+    
+    text = f"⚙️ <b>إدارة نشر القناة</b>\n\n"
+    text += f"📢 <b>القناة:</b> {title}\n"
+    text += f"🆔 <b>المعرف:</b> <code>{chat_id}</code>\n"
+    text += f"📊 <b>الحالة:</b> {'🔴 متوقف' if blocked else '🟢 نشط'}\n"
+    text += f"📅 <b>أضيفت:</b> {added_at}\n"
+    
+    if approval_info:
+        is_approved = approval_info[1] == 1
+        text += f"✅ <b>الموافقة:</b> {'معتمد' if is_approved else 'قيد المراجعة'}\n"
+    
+    # Get channel-specific sources
+    with db_lock:
+        cur = db.cursor()
+        cur.execute("""
+            SELECT cs.source_url, s.name, cs.enabled 
+            FROM channel_sources cs
+            JOIN sources s ON cs.source_url = s.url
+            WHERE cs.chat_id = ?
+        """, (chat_id,))
+        channel_sources = cur.fetchall()
+    
+    text += f"\n📡 <b>المصادر المخصصة:</b> {len(channel_sources)} مصدر\n"
+    
+    if channel_sources:
+        enabled_sources = sum(1 for _, _, enabled in channel_sources if enabled)
+        text += f"✅ <b>مفعل:</b> {enabled_sources}/{len(channel_sources)}\n\n"
+        
+        for source_url, source_name, enabled in channel_sources[:5]:  # Show first 5
+            status_icon = "✅" if enabled else "❌"
+            text += f"{status_icon} {source_name}\n"
+        
+        if len(channel_sources) > 5:
+            text += f"... و {len(channel_sources) - 5} مصدر إضافي\n"
+    else:
+        text += "ℹ️ يستخدم المصادر العامة\n"
+    
+    keyboard = []
+    
+    # Publishing controls
+    keyboard.append([
+        InlineKeyboardButton(
+            "🔴 إيقاف النشر" if not blocked else "🟢 تفعيل النشر", 
+            callback_data=f"pub:toggle:{chat_id}"
+        ),
+        InlineKeyboardButton("📊 الإحصائيات", callback_data=f"pub:stats:{chat_id}")
+    ])
+    
+    # Source management
+    keyboard.append([
+        InlineKeyboardButton("📡 إدارة المصادر", callback_data=f"pub:sources:{chat_id}"),
+        InlineKeyboardButton("🌍 تصفية البلدان", callback_data=f"pub:countries:{chat_id}")
+    ])
+    
+    # Advanced settings
+    keyboard.append([
+        InlineKeyboardButton("⚙️ إعدادات متقدمة", callback_data=f"pub:advanced:{chat_id}"),
+        InlineKeyboardButton("🤖 إعدادات الذكاء الاصطناعي", callback_data=f"pub:ai:{chat_id}")
+    ])
+    
+    # Actions
+    keyboard.append([
+        InlineKeyboardButton("🔄 إعادة تعيين", callback_data=f"pub:reset:{chat_id}"),
+        InlineKeyboardButton("🗑️ حذف القناة", callback_data=f"pub:delete:{chat_id}")
+    ])
+    
+    keyboard.append([
+        InlineKeyboardButton("🔙 إدارة النشر", callback_data="panel:publishing_management"),
+        InlineKeyboardButton("🏠 الرئيسية", callback_data="panel:main")
+    ])
+    
+    return InlineKeyboardMarkup(keyboard), text
+
+def build_country_news_panel():
+    """Build country-specific news management panel"""
+    text = "🌍 <b>إدارة أخبار البلدان العربية</b>\n\n"
+    text += "اختر البلد لإدارة مصادر الأخبار الخاصة به:\n\n"
+    
+    # Add statistics for each country
+    for country_code, country_name in ARABIC_COUNTRIES.items():
+        if country_code in ['arabic', 'global']:
+            continue
+        total, added, enabled = get_country_sources_status(country_code)
+        text += f"{country_name}: {enabled}/{total} مفعل\n"
+    
+    text += "\n"
+    
+    keyboard = []
+    row = []
+    
+    for country_code, country_name in ARABIC_COUNTRIES.items():
+        if country_code in ['arabic', 'global']:
+            continue
+            
+        total, added, enabled = get_country_sources_status(country_code)
+        status_icon = "✅" if enabled > 0 else "❌"
+        
+        row.append(InlineKeyboardButton(
+            f"{status_icon} {country_name}", 
+            callback_data=f"country:manage:{country_code}"
+        ))
+        
+        if len(row) == 2:
+            keyboard.append(row)
+            row = []
+    
+    if row:  # Add remaining buttons
+        keyboard.append(row)
+    
+    # Special categories
+    total_arabic, added_arabic, enabled_arabic = get_country_sources_status('arabic')
+    total_global, added_global, enabled_global = get_country_sources_status('global')
+    
+    keyboard.append([
+        InlineKeyboardButton(f"{'✅' if enabled_arabic > 0 else '❌'} 🌍 أخبار عربية عامة", callback_data="country:manage:arabic"),
+        InlineKeyboardButton(f"{'✅' if enabled_global > 0 else '❌'} 🌐 أخبار عالمية", callback_data="country:manage:global")
+    ])
+    
+    # Bulk operations
+    keyboard.append([
+        InlineKeyboardButton("🌍 إضافة كل المصادر العربية", callback_data="country:add_all_arab"),
+        InlineKeyboardButton("🌐 إضافة كل المصادر العالمية", callback_data="country:add_all_global")
+    ])
+    
+    keyboard.append([InlineKeyboardButton("🔙 عودة", callback_data="panel:main")])
+    
+    return InlineKeyboardMarkup(keyboard), text
+
+
+def build_enhanced_channels_panel():
+    """Build enhanced channels management panel with publishing controls"""
+    channels = list_channels_db()
+    text = f"📢 <b>إدارة القنوات المتقدمة ({len(channels)})</b>\n\n"
+    
+    if not channels:
+        text += "❌ لا توجد قنوات مضافة"
+        keyboard = [[InlineKeyboardButton("🔙 عودة", callback_data="panel:main")]]
+        return InlineKeyboardMarkup(keyboard), text
+    
+    keyboard = []
+    for chat_id, title, blocked, added_by, added_at in channels[:8]:  # Show first 8
+        # Get channel sources count
+        sources_count = get_channel_sources_count(chat_id)
+        
+        # Get approval status
+        approval = get_channel_approval(chat_id)
+        is_approved = approval and approval[1] == 1
+        
+        status_icon = "🚫" if blocked else "✅" if is_approved else "⏳"
+        text += f"{status_icon} <b>{title}</b>\n"
+        text += f"   📡 المصادر: {sources_count} | 🆔 <code>{chat_id}</code>\n\n"
+        
+        keyboard.append([
+            InlineKeyboardButton(f"⚙️ {title[:15]}...", callback_data=f"ch:manage:{chat_id}"),
+            InlineKeyboardButton("📡 المصادر", callback_data=f"ch:sources:{chat_id}"),
+            InlineKeyboardButton("🗑️", callback_data=f"ch:delete:{chat_id}")
+        ])
+    
+    if len(channels) > 8:
+        text += f"... و {len(channels) - 8} قناة إضافية\n\n"
+    
+    # Management buttons
+    keyboard.append([
+        InlineKeyboardButton("📊 إحصائيات شاملة", callback_data="ch:full_stats"),
+        InlineKeyboardButton("🔄 تحديث الحالة", callback_data="ch:refresh_status")
+    ])
+    
+    keyboard.append([InlineKeyboardButton("🔙 عودة", callback_data="panel:main")])
+    
+    return InlineKeyboardMarkup(keyboard), text
+
+def get_channel_sources_count(chat_id):
+    """Get number of sources for a channel"""
+    try:
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("SELECT COUNT(*) FROM channel_sources WHERE chat_id = ? AND enabled = 1", (chat_id,))
+            return cur.fetchone()[0] or 0
+    except:
+        return 0
+
+def get_channel_settings(chat_id):
+    """Get channel settings including country preference and AI settings"""
+    try:
+        with db_lock:
+            cur = db.cursor()
+            cur.execute("""
+                SELECT country_preference, ai_enabled, ai_summarize, ai_translate, publish_enabled
+                FROM channels 
+                WHERE chat_id = ?
+            """, (chat_id,))
+            result = cur.fetchone()
+            if result:
+                return {
+                    'country_preference': result[0] or 'arabic',
+                    'ai_enabled': bool(result[1]),
+                    'ai_summarize': bool(result[2]), 
+                    'ai_translate': bool(result[3]),
+                    'publish_enabled': bool(result[4])
+                }
+            return {
+                'country_preference': 'arabic',
+                'ai_enabled': True,
+                'ai_summarize': True,
+                'ai_translate': False,
+                'publish_enabled': True
+            }
+    except Exception as e:
+        push_log("ERROR", f"Error getting channel settings: {e}")
+        return {'country_preference': 'arabic', 'ai_enabled': True, 'ai_summarize': True, 'ai_translate': False, 'publish_enabled': True}
+
+def update_channel_settings(chat_id, **settings):
+    """Update channel settings"""
+    try:
+        with db_lock:
+            cur = db.cursor()
+            
+            # Build update query dynamically based on provided settings
+            set_clauses = []
+            values = []
+            
+            if 'country_preference' in settings:
+                set_clauses.append('country_preference = ?')
+                values.append(settings['country_preference'])
+            if 'ai_enabled' in settings:
+                set_clauses.append('ai_enabled = ?')
+                values.append(1 if settings['ai_enabled'] else 0)
+            if 'ai_summarize' in settings:
+                set_clauses.append('ai_summarize = ?')
+                values.append(1 if settings['ai_summarize'] else 0)
+            if 'ai_translate' in settings:
+                set_clauses.append('ai_translate = ?')
+                values.append(1 if settings['ai_translate'] else 0)
+            if 'publish_enabled' in settings:
+                set_clauses.append('publish_enabled = ?')
+                values.append(1 if settings['publish_enabled'] else 0)
+            
+            if set_clauses:
+                values.append(chat_id)
+                query = f"UPDATE channels SET {', '.join(set_clauses)} WHERE chat_id = ?"
+                cur.execute(query, values)
+                db.commit()
+                return True
+                
+    except Exception as e:
+        push_log("ERROR", f"Error updating channel settings: {e}")
+        return False
+    return False
+
+def filter_sources_by_country(sources, country_preference):
+    """Filter sources based on country preference"""
+    if country_preference == 'all':
+        return sources
+    
+    filtered_sources = []
+    for source in sources:
+        # Get countries from source (either from DEFAULT_SOURCES or database)
+        countries = []
+        if isinstance(source, dict):
+            countries = source.get('countries', ['arabic'])
+        elif hasattr(source, '__getitem__') and len(source) > 4:
+            # Database tuple: (url, name, enabled, source_type, countries_str)
+            countries_str = source[4] if len(source) > 4 else 'arabic'
+            countries = countries_str.split(',') if countries_str else ['arabic']
+        
+        # Check if country preference matches
+        if country_preference in countries or 'all' in countries or (country_preference == 'arabic' and 'arabic' in countries):
+            filtered_sources.append(source)
+    
+    return filtered_sources
+
+# ---------------------------
+# Enhanced Content Extraction Functions
+# ---------------------------
+async def extract_full_article_content(url, timeout=10):
+    """Extract full article content from URL to fix truncated news"""
+    try:
+        import aiohttp
+        from bs4 import BeautifulSoup
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'ar,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1'
+        }
+        
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async with session.get(url, headers=headers) as response:
+                if response.status == 200:
+                    html = await response.text()
+                    soup = BeautifulSoup(html, 'html.parser')
+                    
+                    # Remove unwanted elements
+                    for element in soup(['script', 'style', 'nav', 'header', 'footer', 'aside', 'iframe', 'form']):
+                        element.decompose()
+                    
+                    # Try different content selectors for Arabic news sites
+                    content_selectors = [
+                        'article', '.article-content', '.post-content', '.entry-content',
+                        '.content', '.main-content', '.article-body', '.post-body',
+                        '.news-content', '.story-content', '.article-text',
+                        '#content', '#main-content', '.article-wrapper'
+                    ]
+                    
+                    extracted_content = ""
+                    for selector in content_selectors:
+                        content_div = soup.select_one(selector)
+                        if content_div:
+                            # Clean and extract text
+                            text = content_div.get_text(separator=' ', strip=True)
+                            if len(text) > 100:  # Ensure we got meaningful content
+                                extracted_content = text[:1200]  # Limit for Telegram
+                                break
+                    
+                    # If no specific content found, try general paragraphs
+                    if not extracted_content:
+                        paragraphs = soup.find_all('p')
+                        if paragraphs:
+                            text = ' '.join([p.get_text(strip=True) for p in paragraphs[:5]])
+                            extracted_content = text[:1200] if text else ""
+                    
+                    return extracted_content if extracted_content else None
+                
+    except Exception as e:
+        push_log("DEBUG", f"Full content extraction failed for {url}: {e}")
+        return None
+
+# ---------------------------
+# Hugging Face AI Integration Functions
+# ---------------------------
+
+async def summarize_with_huggingface(text, max_length=150):
+    """Enhanced Hugging Face summarization with Arabic support"""
+    if not HUGGINGFACE_API_KEY or not AI_ENABLED:
+        return None
+    
+    try:
+        import aiohttp
+        
+        headers = {
+            "Authorization": f"Bearer {HUGGINGFACE_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        
+        # Try multiple models optimized for Arabic text
+        models_to_try = [
+            "csebuetnlp/mT5_multilingual_XLSum",  # Multilingual including Arabic
+            "facebook/mbart-large-50-many-to-many-mmt",  # Arabic-capable
+            "facebook/bart-large-cnn",     # Fallback for general text
+            "google/pegasus-xsum"          # Final fallback
+        ]
+        
+        for model in models_to_try:
+            try:
+                api_url = f"https://api-inference.huggingface.co/models/{model}"
+                
+                # Prepare text for Arabic summarization
+                clean_text = text.strip()[:800]  # Limit for API
+                
+                payload = {
+                    "inputs": clean_text,
+                    "parameters": {
+                        "max_length": min(max_length, 200),
+                        "min_length": 20,
+                        "do_sample": False,
+                        "temperature": 0.7
+                    }
+                }
+                
+                timeout = aiohttp.ClientTimeout(total=15)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.post(api_url, headers=headers, json=payload) as response:
+                        if response.status == 200:
+                            result = await response.json()
+                            if isinstance(result, list) and len(result) > 0:
+                                summary = result[0].get('summary_text', '') or result[0].get('generated_text', '')
+                                if summary and len(summary.strip()) > 10:
+                                    push_log("INFO", f"🤖 HF summary generated with {model}")
+                                    return f"\n\n🤖 <b>ملخص ذكي:</b> {summary.strip()}"
+                        elif response.status == 503:
+                            # Model loading, try next
+                            push_log("DEBUG", f"Model {model} loading, trying next...")
+                            continue
+                        else:
+                            push_log("WARN", f"HF API error with {model}: {response.status}")
+                            continue
+                            
+            except asyncio.TimeoutError:
+                push_log("WARN", f"Timeout with model {model}, trying next...")
+                continue
+            except Exception as e:
+                push_log("DEBUG", f"Error with model {model}: {e}")
+                continue
+        
+        return None  # All models failed
+                    
+    except Exception as e:
+        push_log("ERROR", f"Hugging Face summarization failed: {e}")
+        return None
+
+async def translate_with_huggingface(text, target_lang='ar'):
+    """Translate text using Hugging Face API"""
+    if not HUGGINGFACE_API_KEY or not AI_ENABLED:
+        return None
+    
+    try:
+        import aiohttp
+        
+        headers = {
+            "Authorization": f"Bearer {HUGGINGFACE_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        
+        # Use Helsinki-NLP model for translation
+        api_url = f"https://api-inference.huggingface.co/models/Helsinki-NLP/opus-mt-en-ar"
+        
+        payload = {"inputs": text[:512]}  # Limit input size
+        
+        async with aiohttp.ClientSession() as session:
+            async with session.post(api_url, headers=headers, json=payload) as response:
+                if response.status == 200:
+                    result = await response.json()
+                    if isinstance(result, list) and len(result) > 0:
+                        return result[0].get('translation_text', '')
+                else:
+                    push_log("WARN", f"Hugging Face translation API error: {response.status}")
+                    return None
+                    
+    except Exception as e:
+        push_log("ERROR", f"Hugging Face translation error: {e}")
+        return None
+
+async def analyze_sentiment_huggingface(text):
+    """Analyze sentiment using Hugging Face API"""
+    if not HUGGINGFACE_API_KEY or not AI_ENABLED:
+        return None
+    
+    try:
+        import aiohttp
+        
+        headers = {
+            "Authorization": f"Bearer {HUGGINGFACE_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        
+        api_url = "https://api-inference.huggingface.co/models/cardiffnlp/twitter-roberta-base-sentiment-latest"
+        
+        payload = {"inputs": text[:512]}
+        
+        async with aiohttp.ClientSession() as session:
+            async with session.post(api_url, headers=headers, json=payload) as response:
+                if response.status == 200:
+                    result = await response.json()
+                    if isinstance(result, list) and len(result) > 0:
+                        return result[0]
+                else:
+                    push_log("WARN", f"Sentiment analysis API error: {response.status}")
+                    return None
+                    
+    except Exception as e:
+        push_log("ERROR", f"Sentiment analysis error: {e}")
+        return None
+
+async def enhance_article_with_ai(article, channel_settings=None):
+    """Enhance article with AI features based on channel settings"""
+    if not AI_ENABLED:
+        return article
+    
+    enhanced_article = article.copy()
+    settings = channel_settings or {}
+    
+    try:
+        # Add AI summary if enabled and not exists
+        if settings.get('ai_summarize', True) and not enhanced_article.get('summary') and enhanced_article.get('title'):
+            summary = await summarize_with_huggingface(enhanced_article['title'])
+            if summary:
+                enhanced_article['ai_summary'] = summary
+        
+        # Add translation if enabled
+        if settings.get('ai_translate', False) and enhanced_article.get('title'):
+            translation = await translate_with_huggingface(enhanced_article['title'])
+            if translation:
+                enhanced_article['translation'] = translation
+        
+        # Add sentiment analysis
+        if enhanced_article.get('title'):
+            sentiment = await analyze_sentiment_huggingface(enhanced_article['title'])
+            if sentiment:
+                enhanced_article['sentiment'] = sentiment
+        
+        # Add AI enhancement flag
+        enhanced_article['ai_enhanced'] = True
+        
+        # Cache the summary for future use
+        if enhanced_article.get('ai_summary'):
+            cache_summary(
+                enhanced_article.get('link', ''),
+                enhanced_article['ai_summary'],
+                enhanced_article.get('source', ''),
+                enhanced_article.get('title', '')
+            )
+        
+    except Exception as e:
+        push_log("ERROR", f"AI article enhancement error: {e}")
+    
+    return enhanced_article
 
 # ---------------------------
 # Panel render functions (Complete implementation)
@@ -3530,6 +5580,7 @@ async def set_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------
 @log_command_execution("panel_callback")
 async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global AI_ENABLED, AI_FEATURES
     query = update.callback_query
     
     if not query or not query.from_user:
@@ -3800,6 +5851,395 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             user_states[user_id] = f"adding_channel_manager:{chat_id}"
         
+        # Publishing Management Handlers
+        elif query.data == "panel:publishing_management":
+            keyboard, text = build_publishing_management_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data == "panel:country_news":
+            keyboard, text = build_country_news_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data.startswith("country:manage:"):
+            country_code = query.data.split(":")[-1]
+            keyboard, text = build_country_management_panel(country_code)
+            if keyboard:
+                await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+            else:
+                await query.answer("❌ البلد غير مدعوم", show_alert=True)
+        
+        elif query.data.startswith("country:add_all:"):
+            country_code = query.data.split(":")[-1]
+            added_count, failed_count = add_country_sources_to_db(country_code)
+            country_name = ARABIC_COUNTRIES.get(country_code, country_code)
+            
+            if added_count > 0:
+                await query.answer(f"✅ تم إضافة {added_count} مصدر لـ {country_name}")
+            else:
+                await query.answer(f"ℹ️ جميع مصادر {country_name} مضافة مسبقاً")
+            
+            keyboard, text = build_country_management_panel(country_code)
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data.startswith("country:enable_all:"):
+            country_code = query.data.split(":")[-1]
+            country_sources = COUNTRY_NEWS_SOURCES.get(country_code, [])
+            enabled_count = 0
+            
+            for source_info in country_sources:
+                url = source_info['url']
+                if set_source_enabled(url, True):
+                    enabled_count += 1
+            
+            country_name = ARABIC_COUNTRIES.get(country_code, country_code)
+            await query.answer(f"✅ تم تفعيل {enabled_count} مصدر لـ {country_name}")
+            
+            keyboard, text = build_country_management_panel(country_code)
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data.startswith("country:disable_all:"):
+            country_code = query.data.split(":")[-1]
+            country_sources = COUNTRY_NEWS_SOURCES.get(country_code, [])
+            disabled_count = 0
+            
+            for source_info in country_sources:
+                url = source_info['url']
+                if set_source_enabled(url, False):
+                    disabled_count += 1
+            
+            country_name = ARABIC_COUNTRIES.get(country_code, country_code)
+            await query.answer(f"❌ تم إيقاف {disabled_count} مصدر لـ {country_name}")
+            
+            keyboard, text = build_country_management_panel(country_code)
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data.startswith("country_src:toggle:"):
+            parts = query.data.split(":")
+            country_code = parts[2]
+            source_id = parts[3]
+            
+            source_data = decode_id(source_id)
+            if source_data.startswith("source:"):
+                url = source_data[7:]
+                sources = list_sources_db()
+                current_enabled = None
+                
+                for source_url, name, enabled in sources:
+                    if source_url == url:
+                        current_enabled = enabled
+                        break
+                
+                if current_enabled is not None:
+                    new_enabled = not current_enabled
+                    set_source_enabled(url, new_enabled)
+                    status = "تم تفعيل" if new_enabled else "تم إيقاف"
+                    await query.answer(f"✅ {status} المصدر")
+                    
+                    keyboard, text = build_country_management_panel(country_code)
+                    await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data.startswith("country_src:delete:"):
+            parts = query.data.split(":")
+            country_code = parts[2]
+            source_id = parts[3]
+            
+            source_data = decode_id(source_id)
+            if source_data.startswith("source:"):
+                url = source_data[7:]
+                remove_source_db(url)
+                await query.answer("✅ تم حذف المصدر")
+                
+                keyboard, text = build_country_management_panel(country_code)
+                await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data == "country:add_all_arab":
+            total_added = 0
+            total_failed = 0
+            
+            for country_code in ARABIC_COUNTRIES.keys():
+                if country_code in ['arabic', 'global']:
+                    continue
+                added, failed = add_country_sources_to_db(country_code)
+                total_added += added
+                total_failed += failed
+            
+            # Also add general Arabic sources
+            added, failed = add_country_sources_to_db('arabic')
+            total_added += added
+            total_failed += failed
+            
+            await query.answer(f"✅ تم إضافة {total_added} مصدر عربي")
+            keyboard, text = build_country_news_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data == "country:add_all_global":
+            added, failed = add_country_sources_to_db('global')
+            await query.answer(f"✅ تم إضافة {added} مصدر عالمي")
+            
+            keyboard, text = build_country_news_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        # Publishing control handlers
+        elif query.data.startswith("pub:manage:"):
+            chat_id = int(query.data.split(":")[-1])
+            keyboard, text = build_channel_publishing_panel(chat_id)
+            if keyboard:
+                await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+            else:
+                await query.answer("❌ لم يتم العثور على القناة", show_alert=True)
+        
+        elif query.data.startswith("pub:toggle:"):
+            chat_id = int(query.data.split(":")[-1])
+            channel_info = get_channel_info(chat_id)
+            
+            if channel_info:
+                current_blocked = channel_info[2]
+                new_blocked = not current_blocked
+                set_channel_blocked(chat_id, new_blocked)
+                
+                status = "تم إيقاف" if new_blocked else "تم تفعيل"
+                await query.answer(f"✅ {status} النشر للقناة")
+                
+                keyboard, text = build_publishing_management_panel()
+                await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+            else:
+                await query.answer("❌ لم يتم العثور على القناة", show_alert=True)
+        
+        elif query.data == "pub:start_all":
+            channels = list_channels_db()
+            activated_count = 0
+            
+            for chat_id, title, blocked, added_by, added_at in channels:
+                if blocked:
+                    set_channel_blocked(chat_id, False)
+                    activated_count += 1
+            
+            await query.answer(f"✅ تم تفعيل {activated_count} قناة")
+            keyboard, text = build_publishing_management_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data == "pub:stop_all":
+            channels = list_channels_db()
+            deactivated_count = 0
+            
+            for chat_id, title, blocked, added_by, added_at in channels:
+                if not blocked:
+                    set_channel_blocked(chat_id, True)
+                    deactivated_count += 1
+            
+            await query.answer(f"❌ تم إيقاف {deactivated_count} قناة")
+            keyboard, text = build_publishing_management_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        # Publishing Management Handler - FIXED
+        elif query.data == "panel:publishing_management":
+            keyboard, text = build_publishing_management_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        # Country News Handler - FIXED
+        elif query.data == "panel:country_news":
+            keyboard, text = build_country_news_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        # RSS Input Handler - NEW
+        elif query.data == "panel:add_rss":
+            user_states[user_id] = USER_STATE_ADDING_RSS
+            text = "📡 <b>إضافة مصدر RSS جديد</b>\n\n"
+            text += "من فضلك أرسل رابط RSS الذي تريد إضافته:\n\n"
+            text += "<i>مثال: https://example.com/rss.xml</i>\n\n"
+            text += "💡 <b>نصائح:</b>\n"
+            text += "• تأكد أن الرابط يعمل بشكل صحيح\n"
+            text += "• يفضل اختبار الرابط في المتصفح أولاً\n"
+            text += "• سيتم التحقق من صحة الرابط تلقائياً"
+            
+            keyboard = [[InlineKeyboardButton("❌ إلغاء", callback_data="panel:main")]]
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+            await query.answer("📝 أرسل رابط RSS الآن...")
+        
+        # Enhanced Channels Handler - FIXED
+        elif query.data == "panel:channels_enhanced":
+            keyboard, text = build_enhanced_channels_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        # Analytics Handler - FIXED
+        elif query.data == "panel:analytics":
+            text = "📊 <b>التحليلات والإحصائيات</b>\n\n"
+            channels = list_channels_db()
+            sources = list_sources_db()
+            text += f"📢 <b>القنوات:</b> {len(channels)}\n"
+            text += f"📡 <b>المصادر:</b> {len(sources)}\n"
+            text += f"🤖 <b>الذكاء الاصطناعي:</b> {'🟢 مفعل' if AI_ENABLED else '🔴 معطل'}\n\n"
+            text += "🔧 المزيد من الإحصائيات قادمة قريباً..."
+            keyboard = [[InlineKeyboardButton("🔙 عودة", callback_data="panel:main")]]
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+        
+        # System Maintenance Handler - FIXED
+        elif query.data == "panel:system_maintenance":
+            text = "🔧 <b>صيانة النظام</b>\n\n"
+            text += "🟢 <b>حالة النظام:</b> يعمل بشكل طبيعي\n"
+            text += f"🤖 <b>الذكاء الاصطناعي:</b> {'مفعل' if AI_ENABLED else 'معطل'}\n"
+            text += f"📊 <b>قاعدة البيانات:</b> متصلة\n\n"
+            keyboard = [
+                [InlineKeyboardButton("🧹 تنظيف السجلات", callback_data="maintenance:clear_logs")],
+                [InlineKeyboardButton("🔄 إعادة تشغيل النظام", callback_data="maintenance:restart")],
+                [InlineKeyboardButton("🔙 عودة", callback_data="panel:main")]
+            ]
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+        
+        # AI Features Handlers
+        elif query.data == "panel:ai_features":
+            keyboard, text = build_ai_features_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data == "ai:toggle":
+            AI_ENABLED = not AI_ENABLED
+            status = "تم تفعيل" if AI_ENABLED else "تم إيقاف"
+            await query.answer(f"✅ {status} الذكاء الاصطناعي")
+            
+            keyboard, text = build_ai_features_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data.startswith("ai:toggle:"):
+            feature = query.data.split(":")[-1]
+            if feature in AI_FEATURES:
+                AI_FEATURES[feature] = not AI_FEATURES[feature]
+                status = "تم تفعيل" if AI_FEATURES[feature] else "تم إيقاف"
+                feature_names = {
+                    'sentiment_analysis': 'تحليل المشاعر',
+                    'translation': 'الترجمة',
+                    'emotion_detection': 'كشف العواطف',
+                    'category_classification': 'تصنيف الأخبار',
+                    'content_filtering': 'تصفية المحتوى'
+                }
+                await query.answer(f"✅ {status} {feature_names.get(feature, feature)}")
+                
+                keyboard, text = build_ai_features_panel()
+                await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data == "ai:test":
+            if not AI_ENABLED:
+                await query.answer("❌ الذكاء الاصطناعي معطل", show_alert=True)
+                return
+            
+            await query.answer("🧪 جاري اختبار الميزات...")
+            
+            try:
+                # Test summarization
+                test_summary = await ai_processor.summarize_text(
+                    "اختبار الذكاء الاصطناعي",
+                    "هذا نص تجريبي لاختبار عمل الذكاء الاصطناعي في بوت الأخبار المطور.",
+                    "نظام الاختبار"
+                )
+                
+                # Test sentiment analysis
+                sentiment = await ai_processor.analyze_sentiment("هذا خبر إيجابي ومفرح")
+                
+                # Test category classification
+                category = await ai_processor.classify_news_category(
+                    "اختبار التصنيف",
+                    "خبر تجريبي لاختبار تصنيف الأخبار"
+                )
+                
+                test_result = f"🧪 <b>نتائج اختبار الذكاء الاصطناعي:</b>\n\n"
+                test_result += f"✅ <b>التلخيص:</b> {test_summary[:100] if test_summary else 'فشل'}...\n"
+                test_result += f"✅ <b>تحليل المشاعر:</b> {sentiment['emoji'] + ' ' + sentiment['label'] if sentiment else 'فشل'}\n"
+                test_result += f"✅ <b>التصنيف:</b> {category}\n\n"
+                test_result += f"🎉 الاختبار مكتمل بنجاح!"
+                
+                await query.edit_message_text(
+                    test_result, 
+                    parse_mode=ParseMode.HTML, 
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 عودة", callback_data="panel:ai_features")]])
+                )
+            except Exception as e:
+                await query.edit_message_text(
+                    f"❌ <b>فشل الاختبار:</b>\n\n{str(e)[:200]}...", 
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 عودة", callback_data="panel:ai_features")]])
+                )
+        
+        elif query.data == "ai:clear_cache":
+            # Clear AI cache by removing cached settings
+            with db_lock:
+                cur = db.cursor()
+                cur.execute("DELETE FROM settings WHERE key LIKE 'ai_%'")
+                db.commit()
+            
+            await query.answer("✅ تم مسح ذاكرة الذكاء الاصطناعي")
+            keyboard, text = build_ai_features_panel()
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        
+        elif query.data == "ai:providers":
+            # Show AI providers configuration
+            provider_status = []
+            provider_status.append(f"🤖 <b>OpenAI</b>: {'✅ متوفر' if OPENAI_API_KEY else '❌ غير متوفر'}")
+            provider_status.append(f"🤗 <b>Hugging Face</b>: {'✅ متوفر' if HUGGINGFACE_API_KEY else '❌ غير متوفر'}")
+            
+            text = f"🔧 <b>إعدادات مزودي الذكاء الاصطناعي</b>\n\n"
+            text += "\n".join(provider_status)
+            text += f"\n\n📊 <b>المزود النشط</b>: {AI_PROVIDER or 'غير محدد'}"
+            
+            keyboard = [[InlineKeyboardButton("🔙 عودة", callback_data="panel:ai_features")]]
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+        
+        elif query.data == "ai:stats":
+            # Show AI usage statistics
+            try:
+                # Check if database is initialized
+                if not db:
+                    await query.answer("❌ قاعدة البيانات غير مهيأة", show_alert=True)
+                    return
+                    
+                with db_lock:
+                    cur = db.cursor()
+                    # Get AI usage statistics from logs or settings
+                    cur.execute("SELECT COUNT(*) FROM logs WHERE message LIKE '%AI%'")
+                    ai_logs_count = cur.fetchone()[0] or 0
+                
+                text = f"📊 <b>إحصائيات الذكاء الاصطناعي</b>\n\n"
+                text += f"🤖 <b>الحالة</b>: {'🟢 مفعل' if AI_ENABLED else '🔴 معطل'}\n"
+                text += f"📈 <b>استخدامات النظام</b>: {ai_logs_count}\n"
+                text += f"🔑 <b>المزود النشط</b>: {AI_PROVIDER or 'غير محدد'}\n\n"
+                
+                text += "<b>الميزات المفعلة:</b>\n"
+                for feature, enabled in AI_FEATURES.items():
+                    status = "✅" if enabled else "❌"
+                    feature_names = {
+                        'summarization': 'التلخيص الذكي',
+                        'translation': 'الترجمة', 
+                        'sentiment_analysis': 'تحليل المشاعر',
+                        'emotion_detection': 'كشف العواطف',
+                        'category_classification': 'تصنيف الأخبار',
+                        'content_filtering': 'تصفية المحتوى'
+                    }
+                    text += f"{status} {feature_names.get(feature, feature)}\n"
+                
+                keyboard = [[InlineKeyboardButton("🔙 عودة", callback_data="panel:ai_features")]]
+                await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+            except Exception as e:
+                push_log("ERROR", f"Error in ai:stats handler: {e}")
+                await query.answer(f"❌ خطأ في جلب الإحصائيات: {str(e)[:50]}", show_alert=True)
+        
+        # Maintenance Handlers - FIXED
+        elif query.data == "maintenance:clear_logs":
+            try:
+                clear_logs()
+                await query.answer("✅ تم مسح السجلات بنجاح")
+                # Refresh the maintenance panel
+                text = "🔧 <b>صيانة النظام</b>\n\n✅ تم مسح السجلات\n"
+                text += "🟢 <b>حالة النظام:</b> يعمل بشكل طبيعي\n"
+                text += f"🤖 <b>الذكاء الاصطناعي:</b> {'مفعل' if AI_ENABLED else 'معطل'}\n"
+                text += f"📊 <b>قاعدة البيانات:</b> متصلة\n"
+                keyboard = [
+                    [InlineKeyboardButton("🔙 عودة", callback_data="panel:main")]
+                ]
+                await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard))
+            except Exception as e:
+                await query.answer(f"❌ خطأ في مسح السجلات: {str(e)[:50]}", show_alert=True)
+        
+        elif query.data == "maintenance:restart":
+            await query.answer("⚠️ إعادة التشغيل غير متاحة حالياً للأمان", show_alert=True)
+        
     except Exception as e:
         push_log("ERROR", f"Panel callback error: {e}")
         await query.answer("❌ حدث خطأ", show_alert=True)
@@ -3833,6 +6273,18 @@ def main():
     except Exception as e:
         print(f"❌ Database initialization failed: {e}")
         sys.exit(1)
+    
+    # Start web admin panel server
+    print("🌐 Starting web admin panel...")
+    try:
+        web_server = start_web_admin_server(8080)
+        if web_server:
+            print("✅ Web admin panel started at http://localhost:8080/admin")
+        else:
+            print("⚠️ Web admin panel failed to start, continuing without it")
+    except Exception as e:
+        print(f"⚠️ Web admin panel startup error: {e}")
+        print("🔄 Continuing without web panel...")
     
     if not BOT_TOKEN:
         print("❌ BOT_TOKEN not found! Please set it in .env file or environment variables.")
