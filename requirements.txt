@@ -10,13 +10,10 @@ feedparser==6.0.10
 # Environment variables
 python-dotenv==1.0.0
 
-# SQLite (built-in في بايثون، بس ضروري مذكور للوضوح)
-pysqlite3-binary==0.4.6
-
 # Date and time processing
 python-dateutil==2.8.2
 
-# Logging (built-in، لكن للإشارة)
+# Logging (optional)
 loguru==0.7.0
 
 # Optional: HTML cleaning for descriptions
