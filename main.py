@@ -2215,7 +2215,7 @@ def start_web_admin_server(port=8080):
     """Start the web admin panel server"""
     try:
         handler = AdminPanelHandler
-        httpd = socketserver.TCPServer(("", port), handler)
+        httpd = socketserver.TCPServer(("0.0.0.0", port), handler)
         httpd.allow_reuse_address = True
         
         # Start server in a separate thread
@@ -8171,9 +8171,10 @@ def main():
     # Start web admin panel server
     print("🌐 Starting web admin panel...")
     try:
-        web_server = start_web_admin_server(8080)
+        admin_port = int(os.getenv("PORT", 8080))
+        web_server = start_web_admin_server(admin_port)
         if web_server:
-            print("✅ Web admin panel started at http://localhost:8080/admin")
+            print(f"✅ Web admin panel started at http://localhost:{admin_port}/admin")
         else:
             print("⚠️ Web admin panel failed to start, continuing without it")
     except Exception as e:
