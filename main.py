@@ -12,7 +12,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-OWNER_ID = 7124431342
+OWNER_ID = 5848627041
 BOT_TOKEN = '8209745477:AAEqYx6aJvBK-vlevJ50H__efcHL4vSXYic'
 OWNER_NAME = "منصور"
 CHANNEL_LINK = "https://t.me/Haraaaaaabwsalam"
