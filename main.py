@@ -1,699 +1,1121 @@
-# bot.py
 import os
-import logging
-import asyncio
 import json
-from datetime import datetime, timezone
-from functools import wraps
+import logging
+from datetime import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters, ConversationHandler
+from telegram.constants import ParseMode
 
-from dotenv import load_dotenv
-from telegram import (
-    Update, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, ChatAction
-)
-from telegram.ext import (
-    ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters,
-    CallbackQueryHandler, PicklePersistence
-)
-import aiosqlite
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-import pytz
-
-# load env
-load_dotenv()
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-OWNER_ID = int(os.getenv("OWNER_ID") or 0)
-DB_FILE = os.getenv("DATABASE_FILE", "bot_data.db")
-TIMEZONE = os.getenv("TIMEZONE", "Asia/Beirut")
-
-# logging
 logging.basicConfig(
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
-# Utilities
-def owner_only(func):
-    @wraps(func)
-    async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE, *args, **kwargs):
-        user_id = None
-        if update.effective_user:
-            user_id = update.effective_user.id
-        if update.effective_chat:
-            user_id = update.effective_chat.id if user_id is None else user_id
-        if user_id != OWNER_ID:
-            if update.callback_query:
-                await update.callback_query.answer("فقط للمالك.", show_alert=True)
-            else:
-                await update.message.reply_text("هذه الأوامر محصورة للمالك فقط.")
-            return
-        return await func(update, context, *args, **kwargs)
-    return wrapped
+OWNER_ID = int(os.getenv('OWNER_ID', '0'))
+BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '')
+OWNER_NAME = "منصور"
+CHANNEL_LINK = "https://t.me/Haraaaaaabwsalam"
 
-def admin_only(func):
-    @wraps(func)
-    async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE, *args, **kwargs):
-        user_id = update.effective_user.id
-        # check admin table
-        async with aiosqlite.connect(DB_FILE) as db:
-            cur = await db.execute("SELECT 1 FROM admins WHERE user_id = ?", (user_id,))
-            row = await cur.fetchone()
-            await cur.close()
-        if row or user_id == OWNER_ID:
-            return await func(update, context, *args, **kwargs)
-        else:
-            if update.callback_query:
-                await update.callback_query.answer("فقط للمدراء.", show_alert=True)
-            else:
-                await update.message.reply_text("فقط للمدراء.")
-            return
-    return wrapped
+if not OWNER_ID or not BOT_TOKEN:
+    raise ValueError("❌ يرجى تعيين OWNER_ID و TELEGRAM_BOT_TOKEN في المتغيرات البيئية!")
 
-# DB init
-async def init_db():
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            user_id INTEGER PRIMARY KEY,
-            username TEXT,
-            first_name TEXT,
-            last_name TEXT,
-            joined_at TEXT
-        )""")
-        await db.execute("""
-        CREATE TABLE IF NOT EXISTS admins (
-            user_id INTEGER PRIMARY KEY,
-            added_by INTEGER,
-            added_at TEXT
-        )""")
-        await db.execute("""
-        CREATE TABLE IF NOT EXISTS warnings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            moderator_id INTEGER,
-            reason TEXT,
-            at TEXT
-        )""")
-        await db.execute("""
-        CREATE TABLE IF NOT EXISTS bans (
-            user_id INTEGER PRIMARY KEY,
-            banned_at TEXT,
-            reason TEXT
-        )""")
-        await db.execute("""
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )""")
-        await db.execute("""
-        CREATE TABLE IF NOT EXISTS scheduled (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            run_at TEXT,
-            chat_id INTEGER,
-            text TEXT,
-            created_by INTEGER
-        )""")
-        await db.commit()
+DATA_FILE = 'bot_data.json'
+STATS_FILE = 'stats.json'
 
-# helper DB functions
-async def add_user(user):
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("""
-            INSERT OR REPLACE INTO users (user_id, username, first_name, last_name, joined_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (user.id, user.username, user.first_name, user.last_name or "", datetime.utcnow().isoformat()))
-        await db.commit()
+REPLY_STATE, BROADCAST_STATE, WELCOME_STATE = range(3)
 
-async def is_banned(user_id):
-    async with aiosqlite.connect(DB_FILE) as db:
-        cur = await db.execute("SELECT reason FROM bans WHERE user_id = ?", (user_id,))
-        row = await cur.fetchone()
-        await cur.close()
-        return row[0] if row else None
+def load_data():
+    if os.path.exists(DATA_FILE):
+        with open(DATA_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {
+        'users': {},
+        'admins': [],
+        'banned': [],
+        'vip': [],
+        'messages': {},
+        'warnings': {},
+        'auto_reply': {},
+        'welcome_msg': 'مرحباً بك! 👋\nيمكنك الآن إرسال رسالتك للمالك',
+        'maintenance': False,
+        'replies_enabled': True
+    }
 
-async def add_admin(user_id, by_id):
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("INSERT OR REPLACE INTO admins (user_id, added_by, added_at) VALUES (?, ?, ?)",
-                         (user_id, by_id, datetime.utcnow().isoformat()))
-        await db.commit()
+def save_data(data):
+    with open(DATA_FILE, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
-async def remove_admin(user_id):
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("DELETE FROM admins WHERE user_id = ?", (user_id,))
-        await db.commit()
+def load_stats():
+    if os.path.exists(STATS_FILE):
+        with open(STATS_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {
+        'total_messages': 0,
+        'total_users': 0,
+        'messages_today': 0,
+        'last_reset': str(datetime.now().date())
+    }
 
-async def add_warning(user_id, moderator_id, reason):
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("INSERT INTO warnings (user_id, moderator_id, reason, at) VALUES (?, ?, ?, ?)",
-                         (user_id, moderator_id, reason, datetime.utcnow().isoformat()))
-        await db.commit()
+def save_stats(stats):
+    with open(STATS_FILE, 'w', encoding='utf-8') as f:
+        json.dump(stats, f, ensure_ascii=False, indent=2)
 
-async def get_warnings(user_id):
-    async with aiosqlite.connect(DB_FILE) as db:
-        cur = await db.execute("SELECT id, moderator_id, reason, at FROM warnings WHERE user_id = ?", (user_id,))
-        rows = await cur.fetchall()
-        await cur.close()
-        return rows
+bot_data = load_data()
+stats = load_stats()
 
-async def ban_user(user_id, reason):
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("INSERT OR REPLACE INTO bans (user_id, banned_at, reason) VALUES (?, ?, ?)",
-                         (user_id, datetime.utcnow().isoformat(), reason or ""))
-        await db.commit()
-
-async def unban_user(user_id):
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("DELETE FROM bans WHERE user_id = ?", (user_id,))
-        await db.commit()
-
-async def set_setting(key, value):
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
-        await db.commit()
-
-async def get_setting(key):
-    async with aiosqlite.connect(DB_FILE) as db:
-        cur = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
-        row = await cur.fetchone()
-        await cur.close()
-        return row[0] if row else None
-
-# Scheduler for scheduled messages
-scheduler = AsyncIOScheduler(timezone=pytz.timezone(TIMEZONE))
-
-async def scheduled_job_send(context):
-    job = context.job
-    chat_id = job.data['chat_id']
-    text = job.data['text']
-    app = context.application
-    try:
-        await app.bot.send_message(chat_id=chat_id, text=text)
-    except Exception as e:
-        logger.exception("Failed sending scheduled message: %s", e)
-
-# Start / help
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    await add_user(user)
-    banned_reason = await is_banned(user.id)
-    if banned_reason:
-        await update.message.reply_text("أنت محظور من البوت. السبب: " + (banned_reason or "غير محدد"))
+async def owner_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id if update.effective_user else 0
+    
+    if user_id != OWNER_ID:
+        if update.message:
+            await update.message.reply_text("⛔ عذراً، هذا الأمر للمالك فقط!")
         return
-    text = f"أهلاً {user.first_name} 👋\nهذا بوت تواصل خاص — رسالتك ستصل للمالك. استخدم /help لمعرفة الأوامر."
-    kb = [
-        [InlineKeyboardButton("راسل المالك 🔁", callback_data=f"contact_owner:{user.id}")],
+    
+    keyboard = [
+        [
+            InlineKeyboardButton("📊 الإحصائيات", callback_data="stats"),
+            InlineKeyboardButton("👥 المستخدمين", callback_data="users_list")
+        ],
+        [
+            InlineKeyboardButton("📢 إذاعة رسالة", callback_data="broadcast"),
+            InlineKeyboardButton("📨 الرسائل المعلقة", callback_data="pending_msgs")
+        ],
+        [
+            InlineKeyboardButton("🔨 الإداريين", callback_data="admins_panel"),
+            InlineKeyboardButton("🚫 المحظورين", callback_data="banned_list")
+        ],
+        [
+            InlineKeyboardButton("⭐ VIP", callback_data="vip_panel")
+        ],
+        [
+            InlineKeyboardButton("⚙️ الإعدادات", callback_data="settings"),
+            InlineKeyboardButton("🔧 الصيانة", callback_data="maintenance")
+        ],
+        [
+            InlineKeyboardButton("📝 رسالة الترحيب", callback_data="welcome_msg"),
+            InlineKeyboardButton("⚠️ التحذيرات", callback_data="warnings_panel")
+        ],
+        [
+            InlineKeyboardButton("📤 تصدير البيانات", callback_data="export_data"),
+            InlineKeyboardButton("📈 تقرير مفصل", callback_data="detailed_report")
+        ]
     ]
-    if user.id == OWNER_ID:
-        kb.append([InlineKeyboardButton("لوحة تحكم المالك ⚙️", callback_data="owner_panel")])
-    await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb))
+    
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    text = f"""
+🎛️ <b>لوحة تحكم البوت</b>
 
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = ("قائمة الأوامر الأساسية:\n"
-            "/start - بداية\n"
-            "/help - هذه الرسالة\n"
-            "/contact - ارسال رسالة للمالك\n\n"
-            "أوامر للمدراء/المالك: /ban, /unban, /warn, /warnings, /promote, /demote, /broadcast, /stats, /setwelcome, /getusers, /schedule\n\n"
-            "وللمالك: لوحة تحكم متقدمة عبر /ownerpanel أو الضغط على زرها.")
-    await update.message.reply_text(text)
+👤 المالك: {OWNER_NAME}
+🆔 ID: <code>{OWNER_ID}</code>
+📢 القناة: {CHANNEL_LINK}
 
-# Contact owner: forwarding messages from user to owner with inline actions
-async def contact_owner_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+━━━━━━━━━━━━━━━
+اختر من القائمة أدناه:
+    """
+    
+    if update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+    elif update.message:
+        await update.message.reply_text(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
     user = update.effective_user
-    await add_user(user)
-    await update.message.reply_text("اكتب رسالتك وسأرسلها للمالك. أو اضغط /cancel لإلغاء.")
-    # set state for next message
-    context.user_data['awaiting_contact'] = True
-
-async def msg_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    text = update.message.text or ""
-    # If awaiting contact
-    if context.user_data.get('awaiting_contact'):
-        context.user_data.pop('awaiting_contact', None)
-        # forward to owner with inline buttons
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("رد للمستخدم ↩️", callback_data=f"reply_user:{user.id}")],
-            [InlineKeyboardButton("حظر المستخدم 🚫", callback_data=f"ban_user:{user.id}")],
-            [InlineKeyboardButton("أغلق المحادثة ❌", callback_data=f"close_conv:{user.id}")]
-        ])
-        send_text = f"رسالة من @{user.username or user.id} ({user.id}):\n\n{text}"
-        await context.bot.send_message(chat_id=OWNER_ID, text=send_text, reply_markup=kb)
-        await update.message.reply_text("تم إرسال رسالتك للمالك ✅")
+    user_id = user.id
+    
+    if str(user_id) not in bot_data['users']:
+        bot_data['users'][str(user_id)] = {
+            'name': user.full_name,
+            'username': user.username or 'لا يوجد',
+            'join_date': str(datetime.now()),
+            'message_count': 0
+        }
+        save_data(bot_data)
+        stats['total_users'] += 1
+        save_stats(stats)
+    
+    if user_id == OWNER_ID:
+        await owner_panel(update, context)
         return
+    
+    welcome_text = f"""
+{bot_data['welcome_msg']}
 
-    # general auto-reply or forward to owner (optional setting)
-    auto_forward = await get_setting("auto_forward_to_owner")
-    if auto_forward == "1" and user.id != OWNER_ID:
-        await context.bot.send_message(chat_id=OWNER_ID, text=f"رسالة من {user.id}:\n\n{text}")
-        await update.message.reply_text("تم توجيه رسالتك للمالك.")
+━━━━━━━━━━━━━━━
+👤 اسمك: {user.full_name}
+🆔 ID: <code>{user_id}</code>
+
+📢 قناة المالك: {CHANNEL_LINK}
+    """
+    
+    keyboard = [
+        [KeyboardButton("📨 إرسال رسالة")],
+        [KeyboardButton("ℹ️ معلومات")]
+    ]
+    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    
+    await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+
+async def show_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
         return
-
-    # otherwise do nothing special
-    # keep minimal response
-    if text.startswith("/"):
-        # command handled separately
-        return
-    await update.message.reply_text("لم أفهم - استخدم /help لمعرفة الأوامر.")
-
-# Callback query handler for inline buttons (owner/admin panel actions)
-async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        
     query = update.callback_query
     await query.answer()
-    data = query.data
-    if data == "owner_panel":
-        await show_owner_panel(update, context)
+    
+    today = str(datetime.now().date())
+    if stats['last_reset'] != today:
+        stats['messages_today'] = 0
+        stats['last_reset'] = today
+        save_stats(stats)
+    
+    text = f"""
+📊 <b>إحصائيات البوت</b>
+
+👥 إجمالي المستخدمين: {len(bot_data['users'])}
+📨 إجمالي الرسائل: {stats['total_messages']}
+📩 رسائل اليوم: {stats['messages_today']}
+
+🔨 عدد الإداريين: {len(bot_data['admins'])}
+🚫 المحظورين: {len(bot_data['banned'])}
+⭐ VIP: {len(bot_data['vip'])}
+
+📅 آخر تحديث: {datetime.now().strftime('%Y-%m-%d %H:%M')}
+    """
+    
+    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]]
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def users_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
         return
-
-    if data.startswith("contact_owner:"):
-        user_id = int(data.split(":", 1)[1])
-        # open chat with user (ask them to send message)
-        await query.message.reply_text("اكتب رسالتك وسأرسلها للمالك. (زر /start للعودة)")
-        return
-
-    if data.startswith("reply_user:"):
-        # owner clicked reply button; set reply_to in user_data
-        uid = int(data.split(":", 1)[1])
-        context.user_data['reply_to'] = uid
-        await query.message.reply_text(f"اكتب الرد للمستخدم {uid} الآن.")
-        return
-
-    if data.startswith("ban_user:"):
-        uid = int(data.split(":", 1)[1])
-        await ban_user(uid, "محظور من قبل المالك عبر اللوحة")
-        await query.message.reply_text(f"تم حظر المستخدم {uid}.")
-        try:
-            await context.bot.send_message(uid, "تم حظرك من البوت من قبل المالك.")
-        except:
-            pass
-        return
-
-    if data.startswith("close_conv:"):
-        uid = int(data.split(":", 1)[1])
-        await query.message.reply_text(f"المحادثة مع {uid} تم إغلاقها.")
-        return
-
-# Owner panel (inline keyboard) - shows many controls
-@owner_only
-async def owner_panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    return await show_owner_panel(update, context)
-
-async def show_owner_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = "لوحة تحكم المالك — اختر إجراء:"
-    kb = [
-        [InlineKeyboardButton("إحصائيات عامة 📊", callback_data="owner_stats"),
-         InlineKeyboardButton("قائمة المستخدمين 👥", callback_data="owner_users")],
-        [InlineKeyboardButton("بث رسالة 🔔", callback_data="owner_broadcast"),
-         InlineKeyboardButton("جدولة رسالة ⏰", callback_data="owner_schedule")],
-        [InlineKeyboardButton("إدارة الأدمنز ⚙️", callback_data="owner_manage_admins"),
-         InlineKeyboardButton("قواعد / ترحيب ✍️", callback_data="owner_rules_welcome")],
-        [InlineKeyboardButton("التحذيرات 📝", callback_data="owner_warnings"),
-         InlineKeyboardButton("عرض السجلات 📁", callback_data="owner_logs")],
-        [InlineKeyboardButton("تصدير DB 💾", callback_data="owner_export_db"),
-         InlineKeyboardButton("استعادة DB ♻️", callback_data="owner_import_db")],
+        
+    query = update.callback_query
+    await query.answer()
+    
+    keyboard = [
+        [
+            InlineKeyboardButton("📋 قائمة كاملة", callback_data="full_users_list"),
+            InlineKeyboardButton("🆕 الجدد", callback_data="new_users")
+        ],
+        [
+            InlineKeyboardButton("💬 الأكثر نشاطاً", callback_data="active_users"),
+            InlineKeyboardButton("😴 غير نشط", callback_data="inactive_users")
+        ],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
     ]
-    # if via command message or callback
-    if update.callback_query:
-        await update.callback_query.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb))
-    else:
-        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb))
+    
+    text = f"👥 <b>إدارة المستخدمين</b>\n\nإجمالي: {len(bot_data['users'])} مستخدم"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
 
-# owner sub-actions via callback queries
-@owner_only
-async def owner_subactions_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    data = update.callback_query.data
-    await update.callback_query.answer()
-    if data == "owner_stats":
-        # show counts
-        async with aiosqlite.connect(DB_FILE) as db:
-            cur = await db.execute("SELECT COUNT(*) FROM users")
-            users_count = (await cur.fetchone())[0]
-            await cur.close()
-        text = f"الاحصائيات:\nالمستخدمين في قاعدة البيانات: {users_count}\nالمالك: {OWNER_ID}"
-        await update.callback_query.message.reply_text(text)
-    elif data == "owner_users":
-        async with aiosqlite.connect(DB_FILE) as db:
-            cur = await db.execute("SELECT user_id, username, first_name FROM users LIMIT 200")
-            rows = await cur.fetchall()
-            await cur.close()
-        txt = "قائمة المستخدمين (أول 200):\n" + "\n".join([f"{r[0]} — @{r[1] or ''} — {r[2] or ''}" for r in rows])
-        await update.callback_query.message.reply_text(txt or "لا يوجد مستخدمين.")
-    elif data == "owner_broadcast":
-        context.user_data['awaiting_broadcast'] = True
-        await update.callback_query.message.reply_text("أرسل الآن نص البث (سيُرسل لكل المستخدمين في DB).")
-    elif data == "owner_schedule":
-        await update.callback_query.message.reply_text("لجدولة رسالة استخدم الأمر /schedule بصيغة:\n/schedule YYYY-MM-DD HH:MM chat_id | نص الرسالة")
-    elif data == "owner_manage_admins":
-        kb = [
-            [InlineKeyboardButton("أضف أدمن ➕", callback_data="owner_add_admin"),
-             InlineKeyboardButton("أزل أدمن ➖", callback_data="owner_remove_admin")],
-            [InlineKeyboardButton("قائمة الأدمنز", callback_data="owner_list_admins")]
-        ]
-        await update.callback_query.message.reply_text("إدارة الأدمنز:", reply_markup=InlineKeyboardMarkup(kb))
-    elif data == "owner_rules_welcome":
-        await update.callback_query.message.reply_text("لتعيين رسالة الترحيب استخدم: /setwelcome نص الترحيب")
-    elif data == "owner_warnings":
-        await update.callback_query.message.reply_text("لعرض تحذيرات مستخدم استعمل: /warnings user_id")
-    elif data == "owner_logs":
-        await update.callback_query.message.reply_text("سجلات الأحداث محفوظة في الملف logs.txt (إن وُجد).")
-    elif data == "owner_export_db":
-        await update.callback_query.message.reply_text("جارٍ تجهيز ملف DB...")
+async def full_users_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    users_text = ""
+    for user_id, user_info in list(bot_data['users'].items())[:20]:
+        users_text += f"• {user_info['name']} - <code>{user_id}</code>\n"
+    
+    if not users_text:
+        users_text = "لا يوجد مستخدمين"
+    
+    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="users_list")]]
+    text = f"📋 <b>قائمة المستخدمين</b>\n\n{users_text}"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def new_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    sorted_users = sorted(bot_data['users'].items(), key=lambda x: x[1]['join_date'], reverse=True)[:10]
+    users_text = ""
+    for user_id, user_info in sorted_users:
+        users_text += f"• {user_info['name']} - <code>{user_id}</code>\n"
+    
+    if not users_text:
+        users_text = "لا يوجد مستخدمين"
+    
+    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="users_list")]]
+    text = f"🆕 <b>المستخدمين الجدد</b>\n\n{users_text}"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def active_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    sorted_users = sorted(bot_data['users'].items(), key=lambda x: x[1].get('message_count', 0), reverse=True)[:10]
+    users_text = ""
+    for user_id, user_info in sorted_users:
+        msg_count = user_info.get('message_count', 0)
+        users_text += f"• {user_info['name']} - {msg_count} رسالة\n"
+    
+    if not users_text:
+        users_text = "لا يوجد مستخدمين"
+    
+    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="users_list")]]
+    text = f"💬 <b>الأكثر نشاطاً</b>\n\n{users_text}"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def inactive_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    sorted_users = sorted(bot_data['users'].items(), key=lambda x: x[1].get('message_count', 0))[:10]
+    users_text = ""
+    for user_id, user_info in sorted_users:
+        msg_count = user_info.get('message_count', 0)
+        users_text += f"• {user_info['name']} - {msg_count} رسالة\n"
+    
+    if not users_text:
+        users_text = "لا يوجد مستخدمين"
+    
+    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="users_list")]]
+    text = f"😴 <b>غير نشط</b>\n\n{users_text}"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def pending_msgs(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    pending = []
+    for msg_id, msg_info in bot_data['messages'].items():
+        if not msg_info.get('replied', False):
+            pending.append((msg_id, msg_info))
+    
+    if not pending:
+        text = "📭 <b>لا توجد رسائل معلقة</b>"
+        keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]]
+    else:
+        text = f"📨 <b>الرسائل المعلقة</b>\n\nعدد الرسائل: {len(pending)}\n\n"
+        keyboard = []
+        for msg_id, msg_info in pending[:5]:
+            user_name = msg_info.get('user_name', 'مجهول')
+            keyboard.append([InlineKeyboardButton(f"📩 {user_name}", callback_data=f"view_msg_{msg_id}")])
+        keyboard.append([InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")])
+    
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def view_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    msg_id = query.data.split("_")[2]
+    
+    if msg_id not in bot_data['messages']:
+        await query.answer("❌ الرسالة غير موجودة", show_alert=True)
+        return
+    
+    msg_info = bot_data['messages'][msg_id]
+    
+    text = f"""
+📨 <b>رسالة من مستخدم</b>
+
+👤 الاسم: {msg_info['user_name']}
+🆔 ID: <code>{msg_info['user_id']}</code>
+👁 Username: @{msg_info.get('username', 'لا يوجد')}
+📅 التاريخ: {msg_info['date'][:19]}
+
+━━━━━━━━━━━━━━━
+💬 الرسالة:
+{msg_info['message']}
+    """
+    
+    keyboard = [
+        [InlineKeyboardButton("💬 رد", callback_data=f"reply_{msg_info['user_id']}")],
+        [InlineKeyboardButton("🚫 حظر", callback_data=f"ban_{msg_info['user_id']}"),
+         InlineKeyboardButton("⭐ VIP", callback_data=f"vip_{msg_info['user_id']}")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="pending_msgs")]
+    ]
+    
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def broadcast_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    keyboard = [
+        [InlineKeyboardButton("📢 إرسال للجميع", callback_data="broadcast_all")],
+        [InlineKeyboardButton("⭐ إرسال لـ VIP", callback_data="broadcast_vip")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = "📢 <b>إذاعة الرسائل</b>\n\nاختر نوع الإذاعة:"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def broadcast_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    context.user_data['broadcast_type'] = 'all'
+    
+    text = "✍️ <b>إذاعة للجميع</b>\n\nأرسل الرسالة الآن:\n\n(أرسل /cancel للإلغاء)"
+    await query.edit_message_text(text, parse_mode=ParseMode.HTML)
+    
+    return BROADCAST_STATE
+
+async def broadcast_vip(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    context.user_data['broadcast_type'] = 'vip'
+    
+    text = "✍️ <b>إذاعة لـ VIP</b>\n\nأرسل الرسالة الآن:\n\n(أرسل /cancel للإلغاء)"
+    await query.edit_message_text(text, parse_mode=ParseMode.HTML)
+    
+    return BROADCAST_STATE
+
+async def handle_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.effective_user:
+        return ConversationHandler.END
+        
+    if update.effective_user.id != OWNER_ID:
+        return ConversationHandler.END
+    
+    message = update.message.text or ""
+    broadcast_type = context.user_data.get('broadcast_type', 'all')
+    
+    success = 0
+    failed = 0
+    
+    if broadcast_type == 'all':
+        targets = list(bot_data['users'].keys())
+    else:
+        targets = bot_data['vip']
+    
+    for user_id in targets:
         try:
-            await update.callback_query.message.reply_document(document=InputFile(DB_FILE))
-        except Exception as e:
-            await update.callback_query.message.reply_text(f"فشل تصدير DB: {e}")
-    elif data == "owner_import_db":
-        await update.callback_query.message.reply_text("للاستيراد: أرسل ملف DB عبر المحادثة الآن.")
-    elif data == "owner_add_admin":
-        context.user_data['awaiting_add_admin'] = True
-        await update.callback_query.message.reply_text("أرسل الآن معرف المستخدم (user_id) لإضافة أدمن.")
-    elif data == "owner_remove_admin":
-        context.user_data['awaiting_remove_admin'] = True
-        await update.callback_query.message.reply_text("أرسل الآن معرف المستخدم (user_id) لإزالة الأدمن.")
-    elif data == "owner_list_admins":
-        async with aiosqlite.connect(DB_FILE) as db:
-            cur = await db.execute("SELECT user_id, added_by, added_at FROM admins")
-            rows = await cur.fetchall()
-            await cur.close()
-        txt = "قائمة الأدمنز:\n" + ("\n".join([f"{r[0]} — added by {r[1]} at {r[2]}" for r in rows]) or "لا يوجد")
-        await update.callback_query.message.reply_text(txt)
+            await context.bot.send_message(chat_id=int(user_id), text=message, parse_mode=ParseMode.HTML)
+            success += 1
+        except:
+            failed += 1
+    
+    await update.message.reply_text(f"✅ تم الإرسال لـ {success} مستخدم\n❌ فشل: {failed}")
+    
+    context.user_data.clear()
+    return ConversationHandler.END
 
-# Command: promote/demote admins (owner only)
-@owner_only
-async def promote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("استخدام: /promote <user_id>")
+async def admins_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
         return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    admins_text = "\n".join([f"• <code>{admin}</code>" for admin in bot_data['admins']]) if bot_data['admins'] else "لا يوجد"
+    
+    keyboard = [
+        [InlineKeyboardButton("➕ إضافة إداري", callback_data="add_admin_info")],
+        [InlineKeyboardButton("➖ حذف إداري", callback_data="remove_admin_info")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = f"🔨 <b>الإداريين</b>\n\n{admins_text}\n\nاستخدم: /addadmin <user_id>"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def banned_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    banned_text = "\n".join([f"• <code>{user}</code>" for user in bot_data['banned']]) if bot_data['banned'] else "لا يوجد"
+    
+    keyboard = [
+        [InlineKeyboardButton("🚫 حظر مستخدم", callback_data="ban_user_info")],
+        [InlineKeyboardButton("✅ إلغاء حظر", callback_data="unban_user_info")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = f"🚫 <b>المحظورين</b>\n\n{banned_text}\n\nاستخدم: /ban <user_id> أو /unban <user_id>"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def vip_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    vip_text = "\n".join([f"• <code>{user}</code>" for user in bot_data['vip']]) if bot_data['vip'] else "لا يوجد"
+    
+    keyboard = [
+        [InlineKeyboardButton("⭐ إضافة VIP", callback_data="add_vip_info")],
+        [InlineKeyboardButton("➖ إزالة VIP", callback_data="remove_vip_info")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = f"⭐ <b>مستخدمين VIP</b>\n\n{vip_text}\n\nاستخدم: /addvip <user_id> أو /removevip <user_id>"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def settings_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    replies_status = "✅ مفعل" if bot_data['replies_enabled'] else "❌ معطل"
+    
+    keyboard = [
+        [InlineKeyboardButton(f"💬 الردود: {replies_status}", callback_data="toggle_replies")],
+        [InlineKeyboardButton("🔄 إعادة تعيين", callback_data="reset_confirm")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = "⚙️ <b>الإعدادات</b>\n\nتخصيص إعدادات البوت"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def maintenance_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    status = "✅ مفعل" if bot_data['maintenance'] else "❌ معطل"
+    
+    keyboard = [
+        [InlineKeyboardButton(f"وضع الصيانة: {status}", callback_data="toggle_maintenance")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = "🔧 <b>وضع الصيانة</b>\n\nعند التفعيل، لن يتمكن المستخدمون من استخدام البوت"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def welcome_msg_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    current_msg = bot_data['welcome_msg']
+    
+    keyboard = [
+        [InlineKeyboardButton("✏️ تعديل", callback_data="edit_welcome")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = f"📝 <b>رسالة الترحيب الحالية:</b>\n\n{current_msg}\n\nاستخدم /setwelcome <الرسالة> للتعديل"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def warnings_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    warnings_text = ""
+    for user_id, count in bot_data['warnings'].items():
+        user_name = bot_data['users'].get(user_id, {}).get('name', 'مجهول')
+        warnings_text += f"• {user_name}: {count} تحذير\n"
+    
+    if not warnings_text:
+        warnings_text = "لا توجد تحذيرات"
+    
+    keyboard = [
+        [InlineKeyboardButton("⚠️ إضافة تحذير", callback_data="add_warning_info")],
+        [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+    ]
+    
+    text = f"⚠️ <b>التحذيرات</b>\n\n{warnings_text}\n\nاستخدم: /warn <user_id>"
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def export_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer("جاري تصدير البيانات...")
+    
+    await query.message.reply_document(
+        document=open(DATA_FILE, 'rb'),
+        filename=f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+        caption="📤 نسخة احتياطية من بيانات البوت"
+    )
+    
+    await owner_panel(update, context)
+
+async def detailed_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    total_warnings = sum(bot_data['warnings'].values())
+    pending_count = sum(1 for msg in bot_data['messages'].values() if not msg.get('replied', False))
+    
+    text = f"""
+📈 <b>تقرير مفصل</b>
+
+👥 المستخدمين: {len(bot_data['users'])}
+📨 الرسائل الكلية: {stats['total_messages']}
+📩 رسائل معلقة: {pending_count}
+
+🔨 الإداريين: {len(bot_data['admins'])}
+🚫 المحظورين: {len(bot_data['banned'])}
+⭐ VIP: {len(bot_data['vip'])}
+
+⚠️ إجمالي التحذيرات: {total_warnings}
+
+🔧 وضع الصيانة: {'✅ مفعل' if bot_data['maintenance'] else '❌ معطل'}
+💬 الردود التلقائية: {'✅ مفعل' if bot_data['replies_enabled'] else '❌ معطل'}
+
+📅 تاريخ التقرير: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+    """
+    
+    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]]
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+
+async def handle_reply_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query:
+        return ConversationHandler.END
+        
+    query = update.callback_query
+    await query.answer()
+    
+    user_id = query.data.split("_")[1]
+    context.user_data['replying_to'] = user_id
+    
+    user_name = bot_data['users'].get(user_id, {}).get('name', 'مجهول')
+    
+    await query.edit_message_text(f"✍️ <b>الرد على: {user_name}</b>\n\nأرسل رسالتك الآن:\n\n(أرسل /cancel للإلغاء)", parse_mode=ParseMode.HTML)
+    
+    return REPLY_STATE
+
+async def handle_reply_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.effective_user:
+        return ConversationHandler.END
+        
+    if update.effective_user.id != OWNER_ID:
+        return ConversationHandler.END
+    
+    user_id = context.user_data.get('replying_to')
+    if not user_id:
+        return ConversationHandler.END
+    
+    message = update.message.text or ""
+    
     try:
-        uid = int(context.args[0])
-        await add_admin(uid, update.effective_user.id)
-        await update.message.reply_text(f"تمت ترقية {uid} إلى أدمن.")
+        await context.bot.send_message(
+            chat_id=int(user_id),
+            text=f"📬 <b>رد من {OWNER_NAME}:</b>\n\n{message}",
+            parse_mode=ParseMode.HTML
+        )
+        await update.message.reply_text("✅ تم إرسال الرد بنجاح!")
+        
+        for msg_id, msg_info in bot_data['messages'].items():
+            if str(msg_info['user_id']) == str(user_id):
+                bot_data['messages'][msg_id]['replied'] = True
+        save_data(bot_data)
+        
     except Exception as e:
-        await update.message.reply_text("خطأ: " + str(e))
+        await update.message.reply_text(f"❌ فشل الإرسال: {str(e)}")
+    
+    context.user_data.clear()
+    return ConversationHandler.END
 
-@owner_only
-async def demote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("استخدام: /demote <user_id>")
+async def cancel_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return ConversationHandler.END
+        
+    await update.message.reply_text("❌ تم الإلغاء")
+    context.user_data.clear()
+    return ConversationHandler.END
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
         return
-    try:
-        uid = int(context.args[0])
-        await remove_admin(uid)
-        await update.message.reply_text(f"تمت إزالة صلاحيات الأدمن عن {uid}.")
-    except Exception as e:
-        await update.message.reply_text("خطأ: " + str(e))
-
-# Ban / Unban / Warn / Warnings
-@admin_only
-async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("استخدام: /ban <user_id> [reason]")
-        return
-    uid = int(context.args[0])
-    reason = " ".join(context.args[1:]) if len(context.args) > 1 else "لم يذكر سبب"
-    await ban_user(uid, reason)
-    await update.message.reply_text(f"تم حظر {uid} — {reason}")
-    try:
-        await context.bot.send_message(uid, "تم حظرك من البوت. السبب: " + reason)
-    except:
-        pass
-
-@admin_only
-async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("استخدام: /unban <user_id>")
-        return
-    uid = int(context.args[0])
-    await unban_user(uid)
-    await update.message.reply_text(f"تم فك الحظر عن {uid}.")
-
-@admin_only
-async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("استخدام: /warn <user_id> [reason]")
-        return
-    uid = int(context.args[0])
-    reason = " ".join(context.args[1:]) or "سبب غير محدد"
-    await add_warning(uid, update.effective_user.id, reason)
-    await update.message.reply_text(f"تحذير مُسجّل للمستخدم {uid}.")
-    try:
-        await context.bot.send_message(uid, f"أنت تلقيت تحذيراً من المشرف: {reason}")
-    except:
-        pass
-
-@admin_only
-async def warnings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("استخدام: /warnings <user_id>")
-        return
-    uid = int(context.args[0])
-    rows = await get_warnings(uid)
-    if not rows:
-        await update.message.reply_text("لا توجد تحذيرات لهذا المستخدم.")
-        return
-    txt = "تحذيرات:\n" + "\n".join([f"{r[0]} — by {r[1]} at {r[3]} — {r[2]}" for r in rows])
-    await update.message.reply_text(txt)
-
-# broadcast (owner/admin option: but we'll limit to owner via setting)
-@owner_only
-async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args and not context.message.reply_to_message:
-        await update.message.reply_text("استخدام: /broadcast نص الرسالة  — أو رّد على رسالة ثم نفّذ الأمر.")
-        return
-    if context.message.reply_to_message:
-        text = context.message.reply_to_message.text or "ملف/صورة/ميديا"
-    else:
-        text = " ".join(context.args)
-    # fetch all users
-    async with aiosqlite.connect(DB_FILE) as db:
-        cur = await db.execute("SELECT user_id FROM users")
-        rows = await cur.fetchall()
-        await cur.close()
-    sent = 0
-    for r in rows:
-        uid = r[0]
-        try:
-            await context.bot.send_message(uid, text)
-            sent += 1
-        except Exception as e:
-            logger.debug(f"Broadcast to {uid} failed: {e}")
-    await update.message.reply_text(f"تم إرسال البث إلى {sent} مستخدم(ين).")
-
-# setwelcome
-@owner_only
-async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args and not update.message.reply_to_message:
-        await update.message.reply_text("استخدام: /setwelcome نص المرحيب (يمكنك الرد على رسالة لتعيينها).")
-        return
-    text = " ".join(context.args) if context.args else update.message.reply_to_message.text
-    await set_setting("welcome_text", text)
-    await update.message.reply_text("تم حفظ رسالة الترحيب.")
-
-# getusers
-@owner_only
-async def getusers_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    async with aiosqlite.connect(DB_FILE) as db:
-        cur = await db.execute("SELECT user_id, username FROM users")
-        rows = await cur.fetchall()
-        await cur.close()
-    txt = "\n".join([f"{r[0]} — @{r[1] or ''}" for r in rows]) or "لا يوجد مستخدمين"
-    # if too long, send as file
-    if len(txt) > 4000:
-        path = "users_export.txt"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(txt)
-        await update.message.reply_document(document=InputFile(path))
-    else:
-        await update.message.reply_text(txt)
-
-# schedule command
-@owner_only
-async def schedule_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # usage: /schedule 2025-10-02 15:30 chat_id | message...
-    text = update.message.text.partition(" ")[2]
-    if not text:
-        await update.message.reply_text("استخدام: /schedule YYYY-MM-DD HH:MM chat_id | نص الرسالة")
-        return
-    try:
-        parts = text.split("|", 1)
-        left = parts[0].strip()
-        message_text = parts[1].strip()
-        date_str, chat_id_str = left.rsplit(" ", 1)
-        run_dt = datetime.fromisoformat(date_str.replace(" ", "T"))
-        chat_id = int(chat_id_str)
-        # store in DB
-        async with aiosqlite.connect(DB_FILE) as db:
-            await db.execute("INSERT INTO scheduled (run_at, chat_id, text, created_by) VALUES (?, ?, ?, ?)",
-                             (run_dt.isoformat(), chat_id, message_text, update.effective_user.id))
-            await db.commit()
-        # schedule job
-        scheduler.add_job(lambda ctx=context: asyncio.create_task(
-            ctx.application.bot.send_message(chat_id=chat_id, text=message_text)
-        ), 'date', run_date=run_dt, args=[context])
-        await update.message.reply_text(f"تم جدولة الرسالة ليتم إرسالها عند {run_dt.isoformat()}.")
-    except Exception as e:
-        await update.message.reply_text("خطأ في الصيغة أو التنفيذ: " + str(e))
-
-# reply as owner: owner types /reply <user_id> النص
-@owner_only
-async def reply_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("استخدام: /reply <user_id> نص الرد")
-        return
-    try:
-        uid = int(context.args[0])
-        text = " ".join(context.args[1:])
-        await context.bot.send_message(uid, f"رسالة من المالك:\n\n{text}")
-        await update.message.reply_text("تم الإرسال.")
-    except Exception as e:
-        await update.message.reply_text("خطأ: " + str(e))
-
-# pin/unpin (if bot in groups)
-@admin_only
-async def pin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message.reply_to_message:
-        await update.message.reply_text("رد على رسالة لتثبيتها في المجموعة.")
-        return
-    try:
-        await update.effective_chat.pin_message(update.message.reply_to_message.message_id)
-        await update.message.reply_text("تم تثبيت الرسالة.")
-    except Exception as e:
-        await update.message.reply_text("فشل: " + str(e))
-
-@admin_only
-async def unpin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        await update.effective_chat.unpin_all_messages()
-        await update.message.reply_text("تم إلغاء تثبيت جميع الرسائل.")
-    except Exception as e:
-        await update.message.reply_text("فشل: " + str(e))
-
-# simple stats
-@admin_only
-async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    async with aiosqlite.connect(DB_FILE) as db:
-        cur = await db.execute("SELECT COUNT(*) FROM users")
-        users_count = (await cur.fetchone())[0]
-        await cur.close()
-    await update.message.reply_text(f"عدد المستخدمين المسجلين: {users_count}")
-
-# file handler for DB import
-@owner_only
-async def doc_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # if owner sends a DB file to import
-    if update.message.document:
-        doc = update.message.document
-        if doc.file_name.endswith(".db") or doc.file_name.endswith(".sqlite"):
-            path = "imported_" + doc.file_name
-            await update.message.reply_text("تحميل الملف...")
-            await doc.get_file().download_to_drive(path)
-            # replace current db (backup first)
-            try:
-                os.replace(path, DB_FILE)
-                await update.message.reply_text("تم استيراد قاعدة البيانات بنجاح. أعد تشغيل البوت إذا لزم.")
-            except Exception as e:
-                await update.message.reply_text("فشل في استبدال DB: " + str(e))
-        else:
-            await update.message.reply_text("الملف يجب أن يكون قاعدة بيانات (.db/.sqlite).")
-
-# owner actions via raw messages when awaiting
-async def owner_awaiting_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        
     user = update.effective_user
-    if user.id != OWNER_ID:
+    user_id = user.id
+    text = update.message.text or ""
+    
+    if bot_data['maintenance'] and user_id != OWNER_ID:
+        await update.message.reply_text("🔧 البوت في وضع الصيانة حالياً")
         return
-    if context.user_data.get('awaiting_broadcast'):
-        text = update.message.text or ""
-        context.user_data.pop('awaiting_broadcast', None)
-        # do broadcast
-        await broadcast_cmd(update, context)
+    
+    if str(user_id) in bot_data['banned']:
+        await update.message.reply_text("🚫 أنت محظور من استخدام البوت")
         return
-    if context.user_data.get('awaiting_add_admin'):
-        try:
-            uid = int(update.message.text.strip())
-            await add_admin(uid, user.id)
-            context.user_data.pop('awaiting_add_admin', None)
-            await update.message.reply_text(f"تم إضافة {uid} كأدمن.")
-        except Exception as e:
-            await update.message.reply_text("خطأ: " + str(e))
-        return
-    if context.user_data.get('awaiting_remove_admin'):
-        try:
-            uid = int(update.message.text.strip())
-            await remove_admin(uid)
-            context.user_data.pop('awaiting_remove_admin', None)
-            await update.message.reply_text(f"تمت إزالة {uid} من الأدمن.")
-        except Exception as e:
-            await update.message.reply_text("خطأ: " + str(e))
-        return
-    # if owner set reply_to
-    if context.user_data.get('reply_to'):
-        uid = context.user_data.pop('reply_to')
-        text = update.message.text or ""
-        try:
-            await context.bot.send_message(uid, f"رد المالك:\n\n{text}")
-            await update.message.reply_text("تم الإرسال.")
-        except Exception as e:
-            await update.message.reply_text("فشل الإرسال: " + str(e))
+    
+    if user_id != OWNER_ID:
+        if text == "ℹ️ معلومات" or text == "معلومات" or text == "معلومات ℹ️":
+            user_info = bot_data['users'].get(str(user_id), {})
+            msg_count = user_info.get('message_count', 0)
+            join_date = user_info.get('join_date', 'غير معروف')[:10]
+            is_vip = "⭐ نعم" if str(user_id) in bot_data['vip'] else "❌ لا"
+            
+            info_text = f"""
+ℹ️ <b>معلوماتك:</b>
 
-# startup: load scheduled from DB
-async def load_scheduled_jobs(app):
-    async with aiosqlite.connect(DB_FILE) as db:
-        cur = await db.execute("SELECT id, run_at, chat_id, text FROM scheduled")
-        rows = await cur.fetchall()
-        await cur.close()
-    for r in rows:
-        rid, run_at, chat_id, text = r
-        run_dt = datetime.fromisoformat(run_at)
-        if run_dt > datetime.utcnow():
-            scheduler.add_job(lambda c=chat_id, t=text: asyncio.create_task(app.bot.send_message(chat_id=c, text=t)),
-                              'date', run_date=run_dt)
+👤 الاسم: {user.full_name}
+🆔 ID: <code>{user_id}</code>
+📅 انضممت: {join_date}
 
-# main
-async def main():
-    await init_db()
-    application = ApplicationBuilder().token(BOT_TOKEN).build()
+💬 رسائلك: {msg_count}
+⭐ VIP: {is_vip}
 
-    # handlers
+📢 القناة: {CHANNEL_LINK}
+            """
+            await update.message.reply_text(info_text, parse_mode=ParseMode.HTML)
+            return
+        
+        elif text == "📨 إرسال رسالة" or text == "إرسال رسالة":
+            await update.message.reply_text("✍️ أرسل رسالتك الآن وسيتم إيصالها للمالك:")
+            return
+        msg_id = str(datetime.now().timestamp())
+        bot_data['messages'][msg_id] = {
+            'user_id': user_id,
+            'user_name': user.full_name,
+            'username': user.username or 'لا يوجد',
+            'message': text,
+            'date': str(datetime.now()),
+            'replied': False
+        }
+        
+        if str(user_id) in bot_data['users']:
+            bot_data['users'][str(user_id)]['message_count'] += 1
+        save_data(bot_data)
+        
+        stats['total_messages'] += 1
+        stats['messages_today'] += 1
+        save_stats(stats)
+        
+        owner_msg = f"""
+📨 <b>رسالة جديدة!</b>
+
+من: {user.full_name}
+ID: <code>{user_id}</code>
+Username: @{user.username or 'لا يوجد'}
+
+━━━━━━━━━━━━━━━
+💬 الرسالة:
+{text}
+        """
+        
+        keyboard = [
+            [InlineKeyboardButton("💬 رد", callback_data=f"reply_{user_id}")],
+            [InlineKeyboardButton("🚫 حظر", callback_data=f"ban_{user_id}"),
+             InlineKeyboardButton("⭐ VIP", callback_data=f"vip_{user_id}")]
+        ]
+        
+        try:
+            await context.bot.send_message(
+                chat_id=OWNER_ID,
+                text=owner_msg,
+                reply_markup=InlineKeyboardMarkup(keyboard),
+                parse_mode=ParseMode.HTML
+            )
+            await update.message.reply_text("✅ تم إرسال رسالتك للمالك بنجاح!")
+        except Exception as e:
+            logger.error(f"خطأ في إرسال الرسالة للمالك: {e}")
+            await update.message.reply_text("✅ تم حفظ رسالتك وسيتم إرسالها للمالك!")
+
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.callback_query or not update.effective_user:
+        return
+        
+    query = update.callback_query
+    await query.answer()
+    
+    data = query.data
+    user_id = update.effective_user.id
+    
+    if user_id != OWNER_ID and str(user_id) not in bot_data['admins']:
+        await query.answer("⛔ ليس لديك صلاحية!", show_alert=True)
+        return
+    
+    if data == "main_panel":
+        await owner_panel(update, context)
+    elif data == "stats":
+        await show_stats(update, context)
+    elif data == "users_list":
+        await users_list(update, context)
+    elif data == "full_users_list":
+        await full_users_list(update, context)
+    elif data == "new_users":
+        await new_users(update, context)
+    elif data == "active_users":
+        await active_users(update, context)
+    elif data == "inactive_users":
+        await inactive_users(update, context)
+    elif data == "broadcast":
+        await broadcast_menu(update, context)
+    elif data == "pending_msgs":
+        await pending_msgs(update, context)
+    elif data.startswith("view_msg_"):
+        await view_message(update, context)
+    elif data == "admins_panel":
+        await admins_panel(update, context)
+    elif data == "banned_list":
+        await banned_list(update, context)
+    elif data == "vip_panel":
+        await vip_panel(update, context)
+    elif data == "settings":
+        await settings_panel(update, context)
+    elif data == "maintenance":
+        await maintenance_panel(update, context)
+    elif data == "welcome_msg":
+        await welcome_msg_panel(update, context)
+    elif data == "warnings_panel":
+        await warnings_panel(update, context)
+    elif data == "export_data":
+        await export_data(update, context)
+    elif data == "detailed_report":
+        await detailed_report(update, context)
+    elif data == "toggle_maintenance":
+        bot_data['maintenance'] = not bot_data['maintenance']
+        save_data(bot_data)
+        await maintenance_panel(update, context)
+    elif data == "toggle_replies":
+        bot_data['replies_enabled'] = not bot_data['replies_enabled']
+        save_data(bot_data)
+        await settings_panel(update, context)
+    elif data == "reset_confirm":
+        keyboard = [
+            [InlineKeyboardButton("✅ نعم، امسح كل شيء", callback_data="reset_yes")],
+            [InlineKeyboardButton("❌ إلغاء", callback_data="settings")]
+        ]
+        text = "⚠️ <b>تحذير!</b>\n\nهل أنت متأكد من إعادة تعيين جميع البيانات؟\nسيتم حذف كل شيء!"
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+    elif data == "reset_yes":
+        bot_data['users'] = {}
+        bot_data['admins'] = []
+        bot_data['banned'] = []
+        bot_data['vip'] = []
+        bot_data['messages'] = {}
+        bot_data['warnings'] = {}
+        save_data(bot_data)
+        stats['total_messages'] = 0
+        stats['total_users'] = 0
+        stats['messages_today'] = 0
+        save_stats(stats)
+        await query.answer("✅ تم إعادة تعيين البيانات!", show_alert=True)
+        await owner_panel(update, context)
+    elif data == "edit_welcome":
+        await query.answer("استخدم: /setwelcome <الرسالة>", show_alert=True)
+    elif data.startswith("ban_"):
+        user_id = data.split("_")[1]
+        if user_id not in bot_data['banned']:
+            bot_data['banned'].append(user_id)
+            save_data(bot_data)
+        await query.answer("✅ تم حظر المستخدم!", show_alert=True)
+    elif data.startswith("vip_"):
+        user_id = data.split("_")[1]
+        if user_id not in bot_data['vip']:
+            bot_data['vip'].append(user_id)
+            save_data(bot_data)
+        await query.answer("✅ تم إضافة المستخدم لـ VIP!", show_alert=True)
+    else:
+        info_messages = {
+            "add_admin_info": "استخدم: /addadmin <user_id>",
+            "remove_admin_info": "استخدم: /removeadmin <user_id>",
+            "ban_user_info": "استخدم: /ban <user_id>",
+            "unban_user_info": "استخدم: /unban <user_id>",
+            "add_vip_info": "استخدم: /addvip <user_id>",
+            "remove_vip_info": "استخدم: /removevip <user_id>",
+            "add_warning_info": "استخدم: /warn <user_id>"
+        }
+        if data in info_messages:
+            await query.answer(info_messages[data], show_alert=True)
+
+async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("📢 الاستخدام: /broadcast <الرسالة>")
+        return
+    
+    message = ' '.join(context.args)
+    success = 0
+    failed = 0
+    
+    for user_id in bot_data['users'].keys():
+        try:
+            await context.bot.send_message(chat_id=int(user_id), text=message)
+            success += 1
+        except:
+            failed += 1
+    
+    await update.message.reply_text(f"✅ تم الإرسال لـ {success} مستخدم\n❌ فشل: {failed}")
+
+async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("🚫 الاستخدام: /ban <user_id>")
+        return
+    
+    user_id = context.args[0]
+    if user_id not in bot_data['banned']:
+        bot_data['banned'].append(user_id)
+        save_data(bot_data)
+    
+    await update.message.reply_text(f"✅ تم حظر المستخدم {user_id}")
+
+async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("✅ الاستخدام: /unban <user_id>")
+        return
+    
+    user_id = context.args[0]
+    if user_id in bot_data['banned']:
+        bot_data['banned'].remove(user_id)
+        save_data(bot_data)
+    
+    await update.message.reply_text(f"✅ تم إلغاء حظر المستخدم {user_id}")
+
+async def addadmin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("🔨 الاستخدام: /addadmin <user_id>")
+        return
+    
+    user_id = context.args[0]
+    if user_id not in bot_data['admins']:
+        bot_data['admins'].append(user_id)
+        save_data(bot_data)
+    
+    await update.message.reply_text(f"✅ تم إضافة {user_id} كإداري")
+
+async def removeadmin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("➖ الاستخدام: /removeadmin <user_id>")
+        return
+    
+    user_id = context.args[0]
+    if user_id in bot_data['admins']:
+        bot_data['admins'].remove(user_id)
+        save_data(bot_data)
+    
+    await update.message.reply_text(f"✅ تم حذف {user_id} من الإداريين")
+
+async def addvip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("⭐ الاستخدام: /addvip <user_id>")
+        return
+    
+    user_id = context.args[0]
+    if user_id not in bot_data['vip']:
+        bot_data['vip'].append(user_id)
+        save_data(bot_data)
+    
+    await update.message.reply_text(f"✅ تم إضافة {user_id} لـ VIP")
+
+async def removevip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("➖ الاستخدام: /removevip <user_id>")
+        return
+    
+    user_id = context.args[0]
+    if user_id in bot_data['vip']:
+        bot_data['vip'].remove(user_id)
+        save_data(bot_data)
+    
+    await update.message.reply_text(f"✅ تم إزالة {user_id} من VIP")
+
+async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("⚠️ الاستخدام: /warn <user_id>")
+        return
+    
+    user_id = context.args[0]
+    
+    if user_id not in bot_data['warnings']:
+        bot_data['warnings'][user_id] = 0
+    
+    bot_data['warnings'][user_id] += 1
+    save_data(bot_data)
+    
+    await update.message.reply_text(f"⚠️ تم إضافة تحذير للمستخدم {user_id}\nإجمالي التحذيرات: {bot_data['warnings'][user_id]}")
+
+async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    if not context.args:
+        await update.message.reply_text("📝 الاستخدام: /setwelcome <الرسالة>")
+        return
+    
+    message = ' '.join(context.args)
+    bot_data['welcome_msg'] = message
+    save_data(bot_data)
+    
+    await update.message.reply_text("✅ تم تحديث رسالة الترحيب!")
+
+async def backup_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    await update.message.reply_document(
+        document=open(DATA_FILE, 'rb'),
+        filename=f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+        caption="📤 نسخة احتياطية من بيانات البوت"
+    )
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or not update.message:
+        return
+        
+    if update.effective_user.id != OWNER_ID:
+        return
+    
+    help_text = """
+📚 <b>قائمة الأوامر المتاحة للمالك:</b>
+
+1️⃣ <b>إدارة عامة:</b>
+/start - لوحة التحكم
+/help - قائمة الأوامر
+
+2️⃣ <b>إدارة المستخدمين:</b>
+/ban <user_id> - حظر مستخدم
+/unban <user_id> - إلغاء حظر
+/broadcast <رسالة> - إذاعة
+
+3️⃣ <b>إدارة الإداريين:</b>
+/addadmin <user_id> - إضافة إداري
+/removeadmin <user_id> - حذف إداري
+
+4️⃣ <b>إدارة VIP:</b>
+/addvip <user_id> - إضافة VIP
+/removevip <user_id> - إزالة VIP
+
+5️⃣ <b>إدارة التحذيرات:</b>
+/warn <user_id> - إضافة تحذير
+
+6️⃣ <b>إدارة البيانات:</b>
+/backup - نسخ احتياطي
+/setwelcome <رسالة> - تغيير الترحيب
+    """
+    
+    await update.message.reply_text(help_text, parse_mode=ParseMode.HTML)
+
+def main():
+    application = Application.builder().token(BOT_TOKEN).build()
+    
+    reply_handler = ConversationHandler(
+        entry_points=[CallbackQueryHandler(handle_reply_start, pattern=r'^reply_\d+$')],
+        states={
+            REPLY_STATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_reply_message)]
+        },
+        fallbacks=[CommandHandler('cancel', cancel_conversation)]
+    )
+    
+    broadcast_handler = ConversationHandler(
+        entry_points=[
+            CallbackQueryHandler(broadcast_all, pattern='^broadcast_all$'),
+            CallbackQueryHandler(broadcast_vip, pattern='^broadcast_vip$')
+        ],
+        states={
+            BROADCAST_STATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_broadcast)]
+        },
+        fallbacks=[CommandHandler('cancel', cancel_conversation)]
+    )
+    
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_cmd))
-    application.add_handler(CommandHandler("contact", contact_owner_cmd))
-
-    application.add_handler(CommandHandler("ownerpanel", owner_panel_cmd))
-    application.add_handler(CallbackQueryHandler(owner_subactions_cb, pattern=r"^owner_"))
-    application.add_handler(CallbackQueryHandler(callback_handler, pattern=r"^(reply_user:|ban_user:|close_conv:|contact_owner:)"))
-
-    application.add_handler(CommandHandler("promote", promote_cmd))
-    application.add_handler(CommandHandler("demote", demote_cmd))
+    application.add_handler(CommandHandler("broadcast", broadcast_cmd))
     application.add_handler(CommandHandler("ban", ban_cmd))
     application.add_handler(CommandHandler("unban", unban_cmd))
+    application.add_handler(CommandHandler("addadmin", addadmin_cmd))
+    application.add_handler(CommandHandler("removeadmin", removeadmin_cmd))
+    application.add_handler(CommandHandler("addvip", addvip_cmd))
+    application.add_handler(CommandHandler("removevip", removevip_cmd))
     application.add_handler(CommandHandler("warn", warn_cmd))
-    application.add_handler(CommandHandler("warnings", warnings_cmd))
-    application.add_handler(CommandHandler("broadcast", broadcast_cmd))
     application.add_handler(CommandHandler("setwelcome", setwelcome_cmd))
-    application.add_handler(CommandHandler("getusers", getusers_cmd))
-    application.add_handler(CommandHandler("schedule", schedule_cmd))
-    application.add_handler(CommandHandler("reply", reply_cmd))
-    application.add_handler(CommandHandler("pin", pin_cmd))
-    application.add_handler(CommandHandler("unpin", unpin_cmd))
-    application.add_handler(CommandHandler("stats", stats_cmd))
+    application.add_handler(CommandHandler("backup", backup_cmd))
+    
+    application.add_handler(reply_handler)
+    application.add_handler(broadcast_handler)
+    application.add_handler(CallbackQueryHandler(button_handler))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    
+    logger.info("🚀 البوت يعمل الآن...")
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
 
-    # document handler
-    application.add_handler(MessageHandler(filters.Document.ALL & filters.User(OWNER_ID), doc_handler))
-
-    # generic message handlers
-    application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), msg_handler))
-    application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND) & filters.User(OWNER_ID), owner_awaiting_handler))
-
-    # start scheduler
-    scheduler.start()
-    await load_scheduled_jobs(application)
-
-    print("Starting bot...")
-    await application.initialize()
-    await application.start()
-    await application.updater.start_polling()
-    await application.idle()
-
-if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit):
-        print("Bot stopped")
+if __name__ == '__main__':
+    main()
