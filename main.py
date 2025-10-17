@@ -26,7 +26,7 @@ FACTORY_ADMINS_KEY = 'factory_admins'
 RUNNING_BOTS_KEY = 'running_bots'
 
 # حالات المحادثة للمصنع
-NEWBOT_OWNER_ID, NEWBOT_TOKEN, NEWBOT_NAME, NEWBOT_CHANNEL = range(4)
+NEWBOT_OWNER_ID, NEWBOT_TOKEN, NEWBOT_NAME, NEWBOT_CHANNEL, ADD_OWNER_ID, REMOVE_OWNER_ID = range(6)
 
 # ==================== دوال المصنع ====================
 def load_factory_data():
@@ -81,10 +81,12 @@ async def factory_newbot_start(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("⛔ عذراً، هذا الأمر للمالك والأدمن فقط!")
         return ConversationHandler.END
     
+    context.user_data['new_bot_owner_ids'] = []
+    
     await update.message.reply_text(
         "🤖 <b>إنشاء بوت تواصل جديد</b>\n\n"
-        "أرسل <b>OWNER_ID</b> الخاص بمالك البوت الجديد:\n"
-        "(مثال: 123456789)\n\n"
+        "أرسل <b>OWNER_IDs</b> (يمكنك إرسال أكثر من ID مفصولين بفاصلة):\n"
+        "(مثال: 123456789 أو 123456789,987654321)\n\n"
         "أو /cancel للإلغاء",
         parse_mode=ParseMode.HTML
     )
@@ -94,16 +96,24 @@ async def factory_newbot_owner_id(update: Update, context: ContextTypes.DEFAULT_
     if not update.message or not update.message.text:
         return NEWBOT_OWNER_ID
     
-    owner_id = update.message.text.strip()
+    owner_ids_text = update.message.text.strip()
+    owner_ids = [id.strip() for id in owner_ids_text.replace(',', ' ').split()]
     
-    if not owner_id.isdigit():
-        await update.message.reply_text("❌ OWNER_ID يجب أن يكون رقماً!\nأرسل الـ ID الصحيح:")
+    valid_ids = []
+    for owner_id in owner_ids:
+        if not owner_id.isdigit():
+            await update.message.reply_text(f"❌ {owner_id} ليس رقماً صحيحاً!\nأرسل IDs صحيحة:")
+            return NEWBOT_OWNER_ID
+        valid_ids.append(int(owner_id))
+    
+    if not valid_ids:
+        await update.message.reply_text("❌ يجب إرسال ID واحد على الأقل!")
         return NEWBOT_OWNER_ID
     
-    context.user_data['new_bot_owner_id'] = owner_id
+    context.user_data['new_bot_owner_ids'] = valid_ids
     
     await update.message.reply_text(
-        "✅ تم حفظ OWNER_ID!\n\n"
+        f"✅ تم حفظ {len(valid_ids)} OWNER_ID(s)!\n\n"
         "الآن أرسل <b>BOT_TOKEN</b> الخاص بالبوت:\n"
         "(مثال: 1234567890:ABCdefGHIjklMNOpqrsTUVwxyz)\n\n"
         "أو /cancel للإلغاء",
@@ -143,6 +153,7 @@ async def factory_newbot_name(update: Update, context: ContextTypes.DEFAULT_TYPE
         "✅ تم حفظ OWNER_NAME!\n\n"
         "أخيراً، أرسل <b>CHANNEL_LINK</b> (رابط قناة المالك):\n"
         "(مثال: https://t.me/channel_name)\n\n"
+        "أو أرسل /skip لتخطي رابط القناة\n"
         "أو /cancel للإلغاء",
         parse_mode=ParseMode.HTML
     )
@@ -152,15 +163,15 @@ async def factory_newbot_channel(update: Update, context: ContextTypes.DEFAULT_T
     if not update.message or not update.message.text:
         return NEWBOT_CHANNEL
     
-    channel_link = update.message.text.strip()
-    context.user_data['new_bot_channel'] = channel_link
+    text = update.message.text.strip()
+    channel_link = None if text == '/skip' else text
     
-    owner_id = context.user_data['new_bot_owner_id']
+    owner_ids = context.user_data['new_bot_owner_ids']
     bot_token = context.user_data['new_bot_token']
     owner_name = context.user_data['new_bot_owner_name']
     
     bot_info = {
-        'owner_id': int(owner_id),
+        'owner_ids': owner_ids,
         'bot_token': bot_token,
         'owner_name': owner_name,
         'channel_link': channel_link,
@@ -172,17 +183,19 @@ async def factory_newbot_channel(update: Update, context: ContextTypes.DEFAULT_T
     save_factory_data(factory_data)
     
     # تشغيل البوت في subprocess
-    success = run_contact_bot_in_subprocess(int(owner_id), bot_token, owner_name, channel_link)
+    success = run_contact_bot_in_subprocess(owner_ids, bot_token, owner_name, channel_link)
     
     if success:
-        await update.message.reply_text(
+        response = (
             "✅ <b>تم إنشاء وتشغيل البوت بنجاح!</b>\n\n"
-            f"👤 OWNER_ID: <code>{owner_id}</code>\n"
+            f"👤 OWNER_IDs: <code>{', '.join(map(str, owner_ids))}</code>\n"
             f"👨‍💼 OWNER_NAME: {owner_name}\n"
-            f"📢 CHANNEL_LINK: {channel_link}\n\n"
-            "🚀 البوت يعمل الآن في الخلفية!",
-            parse_mode=ParseMode.HTML
         )
+        if channel_link:
+            response += f"📢 CHANNEL_LINK: {channel_link}\n"
+        response += "\n🚀 البوت يعمل الآن في الخلفية!"
+        
+        await update.message.reply_text(response, parse_mode=ParseMode.HTML)
     else:
         await update.message.reply_text(
             "⚠️ <b>تم حفظ البوت لكن فشل تشغيله!</b>\n\n"
@@ -252,7 +265,10 @@ async def factory_mybots(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = "🤖 <b>بوتاتك المسجلة:</b>\n\n"
     for i, bot in enumerate(user_bots, 1):
         text += f"{i}. 👤 {bot['owner_name']}\n"
-        text += f"   🆔 ID: <code>{bot['owner_id']}</code>\n"
+        owner_ids = bot.get('owner_ids', [bot.get('owner_id')] if bot.get('owner_id') else [])
+        text += f"   🆔 IDs: <code>{', '.join(map(str, owner_ids))}</code>\n"
+        if bot.get('channel_link'):
+            text += f"   📢 القناة: {bot['channel_link']}\n"
         text += f"   📅 تاريخ الإنشاء: {bot['created_at'][:10]}\n\n"
     
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
@@ -260,11 +276,16 @@ async def factory_mybots(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ==================== كود بوت التواصل الأصلي ====================
 # الآن سنحول كل الكود إلى دالة تقبل المعلومات كـ parameters
 
-def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
+def create_contact_bot_handlers(OWNER_IDS, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
     """إنشاء handlers لبوت التواصل بمعلومات محددة"""
     
-    DATA_FILE = f'bot_data_{OWNER_ID}.json'
-    STATS_FILE = f'stats_{OWNER_ID}.json'
+    # دعم النظام القديم (owner_id واحد) والجديد (owner_ids متعددة)
+    if not isinstance(OWNER_IDS, list):
+        OWNER_IDS = [OWNER_IDS]
+    
+    PRIMARY_OWNER_ID = OWNER_IDS[0]
+    DATA_FILE = f'bot_data_{PRIMARY_OWNER_ID}.json'
+    STATS_FILE = f'stats_{PRIMARY_OWNER_ID}.json'
     
     REPLY_STATE, BROADCAST_STATE, WELCOME_STATE, ADD_ADMIN_STATE, REMOVE_ADMIN_STATE, BAN_STATE, UNBAN_STATE, ADD_VIP_STATE, REMOVE_VIP_STATE, ADD_WARNING_STATE, REMOVE_WARNING_STATE, ADMIN_PERMISSIONS_STATE, ADD_CHANNEL_STATE, REMOVE_CHANNEL_STATE = range(14)
     
@@ -314,7 +335,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
                             })
                         data['data_version'] = 2
                         save_data(data)
-                        logger.info(f"[Bot {OWNER_ID}] Migrated {len(old_admins)} admins to new permission system")
+                        logger.info(f"[Bot {PRIMARY_OWNER_ID}] Migrated {len(old_admins)} admins to new permission system")
                 
                 return data
                 
@@ -382,7 +403,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
             chat = await context.bot.get_chat('@' + clean_identifier)
             return str(chat.id)
         except Exception as e:
-            logger.error(f"[Bot {OWNER_ID}] Failed to resolve user identifier '{original_identifier}': {e}")
+            logger.error(f"[Bot {PRIMARY_OWNER_ID}] Failed to resolve user identifier '{original_identifier}': {e}")
             pass
         
         return None
@@ -422,7 +443,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
             save_data(bot_data)
             return user_info
         except Exception as e:
-            logger.info(f"[Bot {OWNER_ID}] Could not fetch user info for {user_id}, user hasn't interacted with bot: {e}")
+            logger.info(f"[Bot {PRIMARY_OWNER_ID}] Could not fetch user info for {user_id}, user hasn't interacted with bot: {e}")
             if str(user_id) in bot_data['users']:
                 return bot_data['users'][str(user_id)]
             
@@ -440,7 +461,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         return str(user_id) in bot_data['banned']
     
     async def check_user_subscribed(user_id: int, context: ContextTypes.DEFAULT_TYPE):
-        if user_id == OWNER_ID:
+        if is_owner(user_id):
             return True, None
         
         if not bot_data.get('force_subscribe', {}).get('enabled', False):
@@ -457,7 +478,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
                 if member.status in ['left', 'kicked']:
                     not_subscribed.append(channel)
             except Exception as e:
-                logger.error(f"[Bot {OWNER_ID}] Error checking subscription for channel {channel.get('name', channel['id'])}: {e}")
+                logger.error(f"[Bot {PRIMARY_OWNER_ID}] Error checking subscription for channel {channel.get('name', channel['id'])}: {e}")
                 not_subscribed.append(channel)
         
         if not_subscribed:
@@ -489,9 +510,9 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
             )
     
     def get_admin_record(user_id: int):
-        if user_id == OWNER_ID:
+        if is_owner(user_id):
             return {
-                'user_id': str(OWNER_ID),
+                'user_id': str(user_id),
                 'username': OWNER_NAME,
                 'full_access': True,
                 'is_owner': True,
@@ -503,8 +524,11 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
                 return admin
         return None
     
+    def is_owner(user_id: int) -> bool:
+        return user_id in OWNER_IDS
+    
     def is_admin(user_id: int) -> bool:
-        if user_id == OWNER_ID:
+        if is_owner(user_id):
             return True
         return any(str(admin['user_id']) == str(user_id) for admin in bot_data['admins'])
     
@@ -535,7 +559,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
     async def owner_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_id = update.effective_user.id if update.effective_user else 0
         
-        if user_id != OWNER_ID:
+        if not is_owner(user_id):
             if update.message:
                 await update.message.reply_text("⛔ عذراً، هذا الأمر للمالك فقط!")
             return
@@ -575,13 +599,17 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         
         reply_markup = InlineKeyboardMarkup(keyboard)
         
+        owner_ids_text = ', '.join([f'<code>{oid}</code>' for oid in OWNER_IDS])
         text = f"""
 🎛️ <b>لوحة تحكم البوت</b>
 
 👤 المالك: {OWNER_NAME}
-🆔 ID: <code>{OWNER_ID}</code>
-📢 القناة: {CHANNEL_LINK}
-
+🆔 IDs: {owner_ids_text}
+"""
+        if CHANNEL_LINK:
+            text += f"📢 القناة: {CHANNEL_LINK}\n"
+        
+        text += """
 ━━━━━━━━━━━━━━━
 اختر من القائمة أدناه:
         """
@@ -602,7 +630,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
             await update.message.reply_text("🚫 أنت محظور من استخدام البوت!")
             return
         
-        if bot_data['maintenance'] and user_id != OWNER_ID:
+        if bot_data['maintenance'] and not is_owner(user_id):
             await update.message.reply_text("🔧 البوت في وضع الصيانة حالياً")
             return
         
@@ -624,7 +652,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
             stats['total_users'] += 1
             save_stats(stats)
         
-        if user_id == OWNER_ID:
+        if is_owner(user_id):
             await owner_panel(update, context)
             return
         
@@ -641,18 +669,20 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
 ━━━━━━━━━━━━━━━
 👤 اسمك: {user.full_name}
 🆔 ID: <code>{user_id}</code>
-
-📢 قناة المالك: {CHANNEL_LINK}
-            """
+"""
+            if CHANNEL_LINK:
+                welcome_text += f"\n📢 قناة المالك: {CHANNEL_LINK}"
+            
             await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
         else:
             simple_text = f"""
 👋 مرحباً {user.full_name}!
 
 يمكنك إرسال رسالتك للمالك من خلال الأزرار أدناه.
-
-📢 قناة المالك: {CHANNEL_LINK}
-            """
+"""
+            if CHANNEL_LINK:
+                simple_text += f"\n📢 قناة المالك: {CHANNEL_LINK}"
+            
             await update.message.reply_text(simple_text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
     
     async def show_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -839,7 +869,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         
         keyboard = [
             [InlineKeyboardButton("💬 رد", callback_data=f"reply_{msg_info['user_id']}")],
-            [InlineKeyboardButton("🚫 حظر", callback_data=f"ban_{msg_info['user_id']}"),
+            [InlineKeyboardButton("🚫 حظر", callback_data=f"ban_confirm_{msg_info['user_id']}"),
              InlineKeyboardButton("⭐ VIP", callback_data=f"vip_{msg_info['user_id']}")],
             [InlineKeyboardButton("🔙 رجوع", callback_data="pending_msgs")]
         ]
@@ -893,11 +923,27 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
             
             await update.message.reply_text("✅ تم إرسال الرد بنجاح!")
         except Exception as e:
-            logger.error(f"[Bot {OWNER_ID}] Error sending reply: {e}")
+            logger.error(f"[Bot {PRIMARY_OWNER_ID}] Error sending reply: {e}")
             await update.message.reply_text("❌ فشل إرسال الرد!")
         
         context.user_data.clear()
         return ConversationHandler.END
+    
+    async def broadcast_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not update.callback_query:
+            return
+            
+        query = update.callback_query
+        await query.answer()
+        
+        keyboard = [
+            [InlineKeyboardButton("📢 جميع المستخدمين", callback_data="broadcast_all")],
+            [InlineKeyboardButton("⭐ VIP فقط", callback_data="broadcast_vip")],
+            [InlineKeyboardButton("🔙 رجوع", callback_data="main_panel")]
+        ]
+        
+        text = "📢 <b>إذاعة رسالة</b>\n\nاختر نوع الإذاعة:"
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
     
     async def broadcast_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not update.callback_query:
@@ -1808,7 +1854,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
                 f"🆔 {channel_info['id']}"
             )
         except Exception as e:
-            logger.error(f"[Bot {OWNER_ID}] Error adding channel: {e}")
+            logger.error(f"[Bot {PRIMARY_OWNER_ID}] Error adding channel: {e}")
             await update.message.reply_text(
                 "❌ فشل إضافة القناة!\n"
                 "تأكد من:\n"
@@ -1868,7 +1914,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         try:
             await query.message.reply_document(
                 document=open(DATA_FILE, 'rb'),
-                filename=f"backup_{OWNER_ID}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+                filename=f"backup_{PRIMARY_OWNER_ID}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
                 caption="📤 نسخة احتياطية من بيانات البوت"
             )
         except:
@@ -1918,10 +1964,13 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         user_id = user.id
         message_text = update.message.text
         
+        if is_owner(user_id):
+            return
+        
         if is_banned(user_id):
             return
         
-        if bot_data['maintenance'] and user_id != OWNER_ID:
+        if bot_data['maintenance'] and not is_owner(user_id):
             return
         
         is_subscribed, not_subscribed_channels = await check_user_subscribed(user_id, context)
@@ -1947,8 +1996,10 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
 📅 تاريخ الانضمام: {user_info.get('join_date', 'غير معروف')[:10]}
 💬 عدد الرسائل: {user_info.get('message_count', 0)}
 
-📢 قناة المالك: {CHANNEL_LINK}
-            """
+"""
+            if CHANNEL_LINK:
+                text += f"📢 قناة المالك: {CHANNEL_LINK}\n"
+            
             await update.message.reply_text(text, parse_mode=ParseMode.HTML)
             return
         
@@ -1976,10 +2027,16 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         )
         
         try:
-            keyboard = [[InlineKeyboardButton("💬 رد", callback_data=f"reply_{user_id}")]]
-            await context.bot.send_message(
-                chat_id=OWNER_ID,
-                text=f"""
+            keyboard = [
+                [
+                    InlineKeyboardButton("💬 رد", callback_data=f"reply_{user_id}"),
+                    InlineKeyboardButton("🚫 حظر", callback_data=f"ban_confirm_{user_id}")
+                ]
+            ]
+            for owner_id in OWNER_IDS:
+                await context.bot.send_message(
+                    chat_id=owner_id,
+                    text=f"""
 📨 <b>رسالة جديدة!</b>
 
 👤 من: {format_user_link(str(user_id), user.full_name, user.username)}
@@ -1989,12 +2046,75 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
 ━━━━━━━━━━━━━━━
 💬 الرسالة:
 {message_text}
-                """,
-                reply_markup=InlineKeyboardMarkup(keyboard),
-                parse_mode=ParseMode.HTML
-            )
+                    """,
+                    reply_markup=InlineKeyboardMarkup(keyboard),
+                    parse_mode=ParseMode.HTML
+                )
         except:
             pass
+    
+    async def ban_user_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not update.callback_query:
+            return
+            
+        query = update.callback_query
+        await query.answer()
+        
+        user_id = query.data.split("_")[2]
+        
+        user_info = await fetch_user_info(user_id, context)
+        user_name = user_info.get('name', 'مجهول')
+        
+        keyboard = [
+            [
+                InlineKeyboardButton("✅ نعم", callback_data=f"ban_yes_{user_id}"),
+                InlineKeyboardButton("❌ لا", callback_data=f"ban_no_{user_id}")
+            ]
+        ]
+        
+        text = f"""
+🚫 <b>تأكيد الحظر</b>
+
+👤 المستخدم: {user_name}
+🆔 ID: <code>{user_id}</code>
+
+⚠️ هل أنت متأكد من حظر هذا المستخدم؟
+        """
+        
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode=ParseMode.HTML)
+    
+    async def ban_user_execute(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not update.callback_query:
+            return
+            
+        query = update.callback_query
+        await query.answer()
+        
+        user_id = query.data.split("_")[2]
+        
+        if str(user_id) not in bot_data['banned']:
+            bot_data['banned'].append(str(user_id))
+            save_data(bot_data)
+            
+            user_info = await fetch_user_info(user_id, context)
+            user_name = user_info.get('name', 'مجهول')
+            
+            await query.edit_message_text(
+                f"✅ <b>تم حظر المستخدم بنجاح!</b>\n\n"
+                f"👤 {user_name}\n"
+                f"🆔 ID: <code>{user_id}</code>",
+                parse_mode=ParseMode.HTML
+            )
+            
+            try:
+                await context.bot.send_message(
+                    chat_id=int(user_id),
+                    text="🚫 تم حظرك من استخدام البوت!"
+                )
+            except:
+                pass
+        else:
+            await query.edit_message_text("⚠️ المستخدم محظور بالفعل!")
     
     async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not update.callback_query:
@@ -2012,6 +2132,7 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
             'active_users': active_users,
             'inactive_users': inactive_users,
             'pending_msgs': pending_msgs,
+            'broadcast': broadcast_panel,
             'admins_panel': admins_panel,
             'list_admins': list_admins,
             'banned_list': banned_list,
@@ -2034,6 +2155,12 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         
         if data.startswith('view_msg_'):
             await view_message(update, context)
+        elif data.startswith('ban_confirm_'):
+            await ban_user_confirm(update, context)
+        elif data.startswith('ban_yes_'):
+            await ban_user_execute(update, context)
+        elif data.startswith('ban_no_'):
+            await query.answer("✅ تم إلغاء الحظر", show_alert=True)
         elif data in handlers_map:
             await handlers_map[data](update, context)
         else:
@@ -2138,11 +2265,18 @@ def create_contact_bot_handlers(OWNER_ID, BOT_TOKEN, OWNER_NAME, CHANNEL_LINK):
         }
     }
 
-def run_contact_bot_in_subprocess(owner_id, bot_token, owner_name, channel_link):
+def run_contact_bot_in_subprocess(owner_ids, bot_token, owner_name, channel_link):
     """تشغيل بوت تواصل في subprocess منفصل"""
     try:
-        # إنشاء ملف مؤقت لتشغيل البوت
-        bot_script = f"bot_{owner_id}.py"
+        # دعم النظام القديم (owner_id واحد) والجديد (owner_ids متعددة)
+        if not isinstance(owner_ids, list):
+            owner_ids = [owner_ids]
+        
+        primary_owner_id = owner_ids[0]
+        bot_script = f"bot_{primary_owner_id}.py"
+        
+        # تحويل channel_link إلى None string إذا كان None
+        channel_link_str = f'"{channel_link}"' if channel_link else 'None'
         
         bot_code = f'''
 import asyncio
@@ -2151,7 +2285,7 @@ from telegram.ext import Application
 from telegram import Update
 
 async def main():
-    handlers = create_contact_bot_handlers({owner_id}, "{bot_token}", "{owner_name}", "{channel_link}")
+    handlers = create_contact_bot_handlers({owner_ids}, "{bot_token}", "{owner_name}", {channel_link_str})
     application = Application.builder().token("{bot_token}").build()
     
     application.add_handler(handlers['reply_handler'])
@@ -2187,11 +2321,11 @@ if __name__ == '__main__':
                         stdout=subprocess.DEVNULL, 
                         stderr=subprocess.DEVNULL)
         
-        logger.info(f"✅ Contact bot for owner {owner_id} started in subprocess!")
+        logger.info(f"✅ Contact bot for owners {owner_ids} started in subprocess!")
         return True
         
     except Exception as e:
-        logger.error(f"❌ Error starting contact bot for owner {owner_id}: {e}")
+        logger.error(f"❌ Error starting contact bot for owners {owner_ids}: {e}")
         return False
 
 def main():
@@ -2219,16 +2353,20 @@ def main():
     
     # تشغيل البوتات المحفوظة من factory_data
     for bot_info in factory_data.get(RUNNING_BOTS_KEY, []):
+        # دعم النظام القديم والجديد
+        owner_ids = bot_info.get('owner_ids', [bot_info.get('owner_id')] if bot_info.get('owner_id') else [])
+        channel_link = bot_info.get('channel_link')
+        
         success = run_contact_bot_in_subprocess(
-            bot_info['owner_id'],
+            owner_ids,
             bot_info['bot_token'],
             bot_info['owner_name'],
-            bot_info['channel_link']
+            channel_link
         )
         if success:
-            logger.info(f"✅ Started existing bot for owner {bot_info['owner_id']}")
+            logger.info(f"✅ Started existing bot for owners {owner_ids}")
         else:
-            logger.error(f"❌ Failed to start bot for owner {bot_info['owner_id']}")
+            logger.error(f"❌ Failed to start bot for owners {owner_ids}")
     
     logger.info("✅ Bot Factory is running...")
     factory_app.run_polling(allowed_updates=Update.ALL_TYPES)
