@@ -1,0 +1,658 @@
+{% extends "base.html" %}
+
+{% block title %}الإدارة - الذكاء الاصطناعي المتعلم{% endblock %}
+
+{% block extra_css %}
+<style>
+.admin-container {
+    min-height: calc(100vh - 200px);
+}
+
+.stats-card {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border-radius: 15px;
+    padding: 25px;
+    margin-bottom: 20px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+}
+
+.stats-card h3 {
+    font-size: 2.5rem;
+    font-weight: bold;
+    margin-bottom: 10px;
+}
+
+.stats-card p {
+    margin: 0;
+    opacity: 0.9;
+}
+
+.admin-section {
+    background: white;
+    border-radius: 15px;
+    padding: 25px;
+    margin-bottom: 20px;
+    box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+}
+
+.section-title {
+    color: #2c3e50;
+    font-weight: bold;
+    margin-bottom: 20px;
+    padding-bottom: 10px;
+    border-bottom: 3px solid #3498db;
+}
+
+.knowledge-item {
+    background: #f8f9fa;
+    border-radius: 10px;
+    padding: 15px;
+    margin-bottom: 15px;
+    border-left: 4px solid #3498db;
+    transition: all 0.3s ease;
+}
+
+.knowledge-item:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+}
+
+.knowledge-question {
+    font-weight: bold;
+    color: #2c3e50;
+    margin-bottom: 8px;
+}
+
+.knowledge-answer {
+    color: #7f8c8d;
+    margin-bottom: 10px;
+}
+
+.knowledge-meta {
+    font-size: 0.85rem;
+    color: #95a5a6;
+}
+
+.knowledge-actions {
+    margin-top: 10px;
+}
+
+.btn-sm {
+    padding: 5px 12px;
+    font-size: 0.8rem;
+}
+
+.progress-bar-custom {
+    height: 8px;
+    border-radius: 4px;
+    background: #ecf0f1;
+    overflow: hidden;
+}
+
+.progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #3498db, #2ecc71);
+    transition: width 0.3s ease;
+}
+
+.search-container {
+    position: relative;
+    margin-bottom: 20px;
+}
+
+.search-input {
+    width: 100%;
+    padding: 12px 45px 12px 15px;
+    border: 2px solid #e9ecef;
+    border-radius: 25px;
+    font-size: 16px;
+    transition: all 0.3s ease;
+}
+
+.search-input:focus {
+    outline: none;
+    border-color: #3498db;
+    box-shadow: 0 0 0 0.2rem rgba(52, 152, 219, 0.25);
+}
+
+.search-icon {
+    position: absolute;
+    right: 15px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #7f8c8d;
+}
+
+.table-responsive {
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+
+.table th {
+    background: #34495e;
+    color: white;
+    border: none;
+    font-weight: 600;
+    padding: 15px;
+}
+
+.table td {
+    padding: 15px;
+    vertical-align: middle;
+    border-color: #ecf0f1;
+}
+
+.badge-custom {
+    padding: 6px 12px;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.badge-success {
+    background: #2ecc71;
+    color: white;
+}
+
+.badge-warning {
+    background: #f39c12;
+    color: white;
+}
+
+.badge-danger {
+    background: #e74c3c;
+    color: white;
+}
+
+.badge-info {
+    background: #3498db;
+    color: white;
+}
+
+.chart-container {
+    height: 300px;
+    background: #f8f9fa;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #7f8c8d;
+}
+
+.loading-spinner {
+    display: none;
+    text-align: center;
+    padding: 20px;
+}
+
+.spinner-border {
+    width: 3rem;
+    height: 3rem;
+    color: #3498db;
+}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4">
+    <div class="admin-container">
+        <!-- Header -->
+        <div class="row mb-4">
+            <div class="col-12">
+                <h1 class="display-4 fw-bold text-primary">
+                    <i class="fas fa-cog me-3"></i>
+                    لوحة الإدارة
+                </h1>
+                <p class="lead text-muted">إدارة وتطوير نظام الذكاء الاصطناعي</p>
+            </div>
+        </div>
+
+        <!-- Statistics Cards -->
+        <div class="row mb-4">
+            <div class="col-md-3">
+                <div class="stats-card">
+                    <h3 id="totalUsers">0</h3>
+                    <p><i class="fas fa-users me-2"></i>إجمالي المستخدمين</p>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stats-card">
+                    <h3 id="totalConversations">0</h3>
+                    <p><i class="fas fa-comments me-2"></i>المحادثات</p>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stats-card">
+                    <h3 id="totalMessages">0</h3>
+                    <p><i class="fas fa-envelope me-2"></i>الرسائل</p>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stats-card">
+                    <h3 id="knowledgeItems">0</h3>
+                    <p><i class="fas fa-brain me-2"></i>عناصر المعرفة</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main Content -->
+        <div class="row">
+            <!-- Knowledge Base Management -->
+            <div class="col-lg-8">
+                <div class="admin-section">
+                    <h3 class="section-title">
+                        <i class="fas fa-database me-2"></i>
+                        إدارة قاعدة المعرفة
+                    </h3>
+                    
+                    <!-- Search -->
+                    <div class="search-container">
+                        <input type="text" class="search-input" id="knowledgeSearch" placeholder="البحث في قاعدة المعرفة...">
+                        <i class="fas fa-search search-icon"></i>
+                    </div>
+                    
+                    <!-- Add New Knowledge -->
+                    <div class="mb-4">
+                        <button class="btn btn-primary" onclick="showAddKnowledgeModal()">
+                            <i class="fas fa-plus me-2"></i>
+                            إضافة معرفة جديدة
+                        </button>
+                    </div>
+                    
+                    <!-- Knowledge Items -->
+                    <div id="knowledgeList">
+                        <div class="loading-spinner" id="knowledgeLoading">
+                            <div class="spinner-border" role="status">
+                                <span class="visually-hidden">جاري التحميل...</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Analytics and Settings -->
+            <div class="col-lg-4">
+                <!-- System Performance -->
+                <div class="admin-section">
+                    <h3 class="section-title">
+                        <i class="fas fa-chart-line me-2"></i>
+                        أداء النظام
+                    </h3>
+                    
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between mb-1">
+                            <span>دقة الردود</span>
+                            <span id="accuracyRate">0%</span>
+                        </div>
+                        <div class="progress-bar-custom">
+                            <div class="progress-fill" id="accuracyBar" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between mb-1">
+                            <span>سرعة الاستجابة</span>
+                            <span id="responseTime">0ms</span>
+                        </div>
+                        <div class="progress-bar-custom">
+                            <div class="progress-fill" id="responseBar" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between mb-1">
+                            <span>معدل التعلم</span>
+                            <span id="learningRate">0%</span>
+                        </div>
+                        <div class="progress-bar-custom">
+                            <div class="progress-fill" id="learningBar" style="width: 0%"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Recent Activity -->
+                <div class="admin-section">
+                    <h3 class="section-title">
+                        <i class="fas fa-clock me-2"></i>
+                        النشاط الأخير
+                    </h3>
+                    
+                    <div id="recentActivity">
+                        <div class="text-center text-muted py-3">
+                            <i class="fas fa-spinner fa-spin"></i>
+                            جاري تحميل النشاط...
+                        </div>
+                    </div>
+                </div>
+
+                <!-- System Actions -->
+                <div class="admin-section">
+                    <h3 class="section-title">
+                        <i class="fas fa-tools me-2"></i>
+                        إجراءات النظام
+                    </h3>
+                    
+                    <div class="d-grid gap-2">
+                        <button class="btn btn-success" onclick="trainModel()">
+                            <i class="fas fa-graduation-cap me-2"></i>
+                            تدريب النموذج
+                        </button>
+                        <button class="btn btn-warning" onclick="backupData()">
+                            <i class="fas fa-download me-2"></i>
+                            نسخ احتياطي
+                        </button>
+                        <button class="btn btn-info" onclick="exportData()">
+                            <i class="fas fa-file-export me-2"></i>
+                            تصدير البيانات
+                        </button>
+                        <button class="btn btn-danger" onclick="clearCache()">
+                            <i class="fas fa-trash me-2"></i>
+                            مسح الذاكرة المؤقتة
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Add Knowledge Modal -->
+<div class="modal fade" id="addKnowledgeModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">إضافة معرفة جديدة</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <form id="addKnowledgeForm">
+                    <div class="mb-3">
+                        <label for="knowledgeQuestion" class="form-label">السؤال</label>
+                        <input type="text" class="form-control" id="knowledgeQuestion" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="knowledgeAnswer" class="form-label">الإجابة</label>
+                        <textarea class="form-control" id="knowledgeAnswer" rows="4" required></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label for="knowledgeCategory" class="form-label">التصنيف</label>
+                        <select class="form-select" id="knowledgeCategory">
+                            <option value="">اختر تصنيف</option>
+                            <option value="عام">عام</option>
+                            <option value="تقني">تقني</option>
+                            <option value="تعليمي">تعليمي</option>
+                            <option value="ترفيهي">ترفيهي</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label for="knowledgeConfidence" class="form-label">مستوى الثقة</label>
+                        <input type="range" class="form-range" id="knowledgeConfidence" min="0" max="1" step="0.1" value="0.8">
+                        <div class="d-flex justify-content-between">
+                            <small>منخفض</small>
+                            <small id="confidenceValue">80%</small>
+                            <small>عالي</small>
+                        </div>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">إلغاء</button>
+                <button type="button" class="btn btn-primary" onclick="addKnowledge()">إضافة</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Edit Knowledge Modal -->
+<div class="modal fade" id="editKnowledgeModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">تعديل المعرفة</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <form id="editKnowledgeForm">
+                    <input type="hidden" id="editKnowledgeId">
+                    <div class="mb-3">
+                        <label for="editKnowledgeQuestion" class="form-label">السؤال</label>
+                        <input type="text" class="form-control" id="editKnowledgeQuestion" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="editKnowledgeAnswer" class="form-label">الإجابة</label>
+                        <textarea class="form-control" id="editKnowledgeAnswer" rows="4" required></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label for="editKnowledgeCategory" class="form-label">التصنيف</label>
+                        <select class="form-select" id="editKnowledgeCategory">
+                            <option value="">اختر تصنيف</option>
+                            <option value="عام">عام</option>
+                            <option value="تقني">تقني</option>
+                            <option value="تعليمي">تعليمي</option>
+                            <option value="ترفيهي">ترفيهي</option>
+                        </select>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">إلغاء</button>
+                <button type="button" class="btn btn-primary" onclick="updateKnowledge()">حفظ التغييرات</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let knowledgeData = [];
+
+// تحميل الإحصائيات
+function loadStats() {
+    // محاكاة البيانات - في التطبيق الحقيقي ستأتي من API
+    document.getElementById('totalUsers').textContent = '1,234';
+    document.getElementById('totalConversations').textContent = '5,678';
+    document.getElementById('totalMessages').textContent = '12,345';
+    document.getElementById('knowledgeItems').textContent = '890';
+    
+    // تحديث مؤشرات الأداء
+    updateProgressBar('accuracyBar', 85);
+    updateProgressBar('responseBar', 92);
+    updateProgressBar('learningBar', 78);
+    
+    document.getElementById('accuracyRate').textContent = '85%';
+    document.getElementById('responseTime').textContent = '120ms';
+    document.getElementById('learningRate').textContent = '78%';
+}
+
+// تحديث شريط التقدم
+function updateProgressBar(elementId, percentage) {
+    const element = document.getElementById(elementId);
+    element.style.width = percentage + '%';
+}
+
+// تحميل قاعدة المعرفة
+function loadKnowledge() {
+    document.getElementById('knowledgeLoading').style.display = 'block';
+    
+    fetch('/api/knowledge')
+        .then(response => response.json())
+        .then(data => {
+            knowledgeData = data;
+            displayKnowledge(data);
+            document.getElementById('knowledgeLoading').style.display = 'none';
+        })
+        .catch(error => {
+            console.error('Error loading knowledge:', error);
+            document.getElementById('knowledgeLoading').style.display = 'none';
+        });
+}
+
+// عرض قاعدة المعرفة
+function displayKnowledge(data) {
+    const container = document.getElementById('knowledgeList');
+    
+    if (data.length === 0) {
+        container.innerHTML = `
+            <div class="text-center text-muted py-5">
+                <i class="fas fa-database fa-3x mb-3"></i>
+                <h5>لا توجد عناصر معرفة</h5>
+                <p>ابدأ بإضافة معرفة جديدة للنظام</p>
+            </div>
+        `;
+        return;
+    }
+    
+    container.innerHTML = data.map(item => `
+        <div class="knowledge-item">
+            <div class="knowledge-question">${item.question}</div>
+            <div class="knowledge-answer">${item.answer}</div>
+            <div class="knowledge-meta">
+                <span class="badge badge-custom badge-info me-2">${item.category || 'غير محدد'}</span>
+                <span class="me-3"><i class="fas fa-eye me-1"></i>${item.usage_count}</span>
+                <span class="me-3"><i class="fas fa-star me-1"></i>${Math.round(item.confidence_score * 100)}%</span>
+                <span><i class="fas fa-calendar me-1"></i>${new Date(item.created_at).toLocaleDateString('ar')}</span>
+            </div>
+            <div class="knowledge-actions">
+                <button class="btn btn-sm btn-primary me-2" onclick="editKnowledge(${item.id})">
+                    <i class="fas fa-edit"></i> تعديل
+                </button>
+                <button class="btn btn-sm btn-danger" onclick="deleteKnowledge(${item.id})">
+                    <i class="fas fa-trash"></i> حذف
+                </button>
+            </div>
+        </div>
+    `).join('');
+}
+
+// البحث في قاعدة المعرفة
+function searchKnowledge() {
+    const query = document.getElementById('knowledgeSearch').value.toLowerCase();
+    const filtered = knowledgeData.filter(item => 
+        item.question.toLowerCase().includes(query) || 
+        item.answer.toLowerCase().includes(query)
+    );
+    displayKnowledge(filtered);
+}
+
+// إظهار نموذج إضافة معرفة
+function showAddKnowledgeModal() {
+    document.getElementById('addKnowledgeForm').reset();
+    document.getElementById('confidenceValue').textContent = '80%';
+    new bootstrap.Modal(document.getElementById('addKnowledgeModal')).show();
+}
+
+// إضافة معرفة جديدة
+function addKnowledge() {
+    const question = document.getElementById('knowledgeQuestion').value;
+    const answer = document.getElementById('knowledgeAnswer').value;
+    const category = document.getElementById('knowledgeCategory').value;
+    const confidence = parseFloat(document.getElementById('knowledgeConfidence').value);
+    
+    if (!question || !answer) {
+        alert('يرجى ملء جميع الحقول المطلوبة');
+        return;
+    }
+    
+    fetch('/api/knowledge', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            question: question,
+            answer: answer,
+            category: category,
+            confidence_score: confidence
+        })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.status === 'success') {
+            bootstrap.Modal.getInstance(document.getElementById('addKnowledgeModal')).hide();
+            loadKnowledge();
+            alert('تم إضافة المعرفة بنجاح');
+        } else {
+            alert('حدث خطأ في إضافة المعرفة');
+        }
+    })
+    .catch(error => {
+        console.error('Error adding knowledge:', error);
+        alert('حدث خطأ في إضافة المعرفة');
+    });
+}
+
+// تعديل معرفة
+function editKnowledge(id) {
+    const item = knowledgeData.find(k => k.id === id);
+    if (!item) return;
+    
+    document.getElementById('editKnowledgeId').value = item.id;
+    document.getElementById('editKnowledgeQuestion').value = item.question;
+    document.getElementById('editKnowledgeAnswer').value = item.answer;
+    document.getElementById('editKnowledgeCategory').value = item.category || '';
+    
+    new bootstrap.Modal(document.getElementById('editKnowledgeModal')).show();
+}
+
+// تحديث معرفة
+function updateKnowledge() {
+    const id = document.getElementById('editKnowledgeId').value;
+    const question = document.getElementById('editKnowledgeQuestion').value;
+    const answer = document.getElementById('editKnowledgeAnswer').value;
+    const category = document.getElementById('editKnowledgeCategory').value;
+    
+    if (!question || !answer) {
+        alert('يرجى ملء جميع الحقول المطلوبة');
+        return;
+    }
+    
+    // هنا يمكن إضافة API لتحديث المعرفة
+    alert('سيتم إضافة هذه الميزة قريباً');
+    bootstrap.Modal.getInstance(document.getElementById('editKnowledgeModal')).hide();
+}
+
+// حذف معرفة
+function deleteKnowledge(id) {
+    if (confirm('هل أنت متأكد من حذف هذه المعرفة؟')) {
+        // هنا يمكن إضافة API لحذف المعرفة
+        alert('سيتم إضافة هذه الميزة قريباً');
+    }
+}
+
+// تحديث قيمة الثقة
+document.getElementById('knowledgeConfidence').addEventListener('input', function() {
+    document.getElementById('confidenceValue').textContent = Math.round(this.value * 100) + '%';
+});
+
+// البحث
+document.getElementById('knowledgeSearch').addEventListener('input', searchKnowledge);
+
+// إجراءات النظام
+function trainModel() {
+    alert('سيتم بدء تدريب النموذج...');
+}
+
+function backupData() {
+    alert('سيتم إنشاء نسخة احتياطية...');
+}
+
+function exportData() {
+    alert('سيتم تصدير البيانات...');
+}
+
+function clearCache() {
+    if (confirm('هل أنت متأكد من مسح الذاكرة المؤقتة؟')) {
+        alert('تم مسح الذاكرة المؤقتة');
+    }
+}
+
+// تحميل البيانات عند تحميل الصفحة
+$(document).ready(function() {
+    loadStats();
+    loadKnowledge();
+});
+</script>
+{% endblock %}

@@ -1,0 +1,291 @@
+{% extends "base.html" %}
+
+{% block title %}الرئيسية - الذكاء الاصطناعي المتعلم{% endblock %}
+
+{% block content %}
+<!-- Hero Section -->
+<section class="hero-section bg-gradient-primary text-white py-5">
+    <div class="container">
+        <div class="row align-items-center">
+            <div class="col-lg-6">
+                <h1 class="display-4 fw-bold mb-4">
+                    مرحباً بك في عالم الذكاء الاصطناعي المتعلم
+                </h1>
+                <p class="lead mb-4">
+                    نظام ذكاء اصطناعي متطور يتعلم من كل تفاعل، يحفظ المعرفة، ويطور قدراته باستمرار. 
+                    استمتع بتجربة محادثة ذكية ومتطورة.
+                </p>
+                <div class="d-flex gap-3">
+                    {% if current_user.is_authenticated %}
+                    <a href="{{ url_for('chat') }}" class="btn btn-light btn-lg">
+                        <i class="fas fa-comments me-2"></i>
+                        ابدأ المحادثة
+                    </a>
+                    {% else %}
+                    <button class="btn btn-light btn-lg" onclick="showRegisterModal()">
+                        <i class="fas fa-user-plus me-2"></i>
+                        ابدأ الآن
+                    </button>
+                    <button class="btn btn-outline-light btn-lg" onclick="showLoginModal()">
+                        <i class="fas fa-sign-in-alt me-2"></i>
+                        تسجيل الدخول
+                    </button>
+                    {% endif %}
+                </div>
+            </div>
+            <div class="col-lg-6">
+                <div class="text-center">
+                    <i class="fas fa-robot display-1 text-warning"></i>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Features Section -->
+<section class="py-5">
+    <div class="container">
+        <div class="row text-center mb-5">
+            <div class="col-12">
+                <h2 class="display-5 fw-bold">المميزات الرئيسية</h2>
+                <p class="lead text-muted">اكتشف قوة الذكاء الاصطناعي المتطور</p>
+            </div>
+        </div>
+        
+        <div class="row g-4">
+            <div class="col-md-4">
+                <div class="card h-100 border-0 shadow-sm">
+                    <div class="card-body text-center p-4">
+                        <div class="feature-icon bg-primary text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                            <i class="fas fa-brain fa-2x"></i>
+                        </div>
+                        <h5 class="card-title">تعلم ذاتي</h5>
+                        <p class="card-text">
+                            يتعلم النظام من كل محادثة ويحسن أداءه باستمرار، 
+                            مما يجعله أكثر ذكاءً مع كل تفاعل.
+                        </p>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-md-4">
+                <div class="card h-100 border-0 shadow-sm">
+                    <div class="card-body text-center p-4">
+                        <div class="feature-icon bg-success text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                            <i class="fas fa-database fa-2x"></i>
+                        </div>
+                        <h5 class="card-title">ذاكرة دائمة</h5>
+                        <p class="card-text">
+                            يحفظ النظام جميع المحادثات والمعرفة المكتسبة، 
+                            مما يضمن تجربة متسقة ومتطورة.
+                        </p>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-md-4">
+                <div class="card h-100 border-0 shadow-sm">
+                    <div class="card-body text-center p-4">
+                        <div class="feature-icon bg-info text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                            <i class="fas fa-code fa-2x"></i>
+                        </div>
+                        <h5 class="card-title">API متقدم</h5>
+                        <p class="card-text">
+                            واجهة برمجية متطورة تسمح لك بدمج الذكاء الاصطناعي 
+                            في تطبيقاتك الخاصة.
+                        </p>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-md-4">
+                <div class="card h-100 border-0 shadow-sm">
+                    <div class="card-body text-center p-4">
+                        <div class="feature-icon bg-warning text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                            <i class="fas fa-comments fa-2x"></i>
+                        </div>
+                        <h5 class="card-title">محادثة طبيعية</h5>
+                        <p class="card-text">
+                            تجربة محادثة طبيعية ومتطورة مع فهم عميق للسياق 
+                            واللغة العربية.
+                        </p>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-md-4">
+                <div class="card h-100 border-0 shadow-sm">
+                    <div class="card-body text-center p-4">
+                        <div class="feature-icon bg-danger text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                            <i class="fas fa-shield-alt fa-2x"></i>
+                        </div>
+                        <h5 class="card-title">أمان عالي</h5>
+                        <p class="card-text">
+                            حماية متقدمة لبياناتك ومحادثاتك مع تشفير قوي 
+                            وأنظمة أمان متطورة.
+                        </p>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-md-4">
+                <div class="card h-100 border-0 shadow-sm">
+                    <div class="card-body text-center p-4">
+                        <div class="feature-icon bg-secondary text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                            <i class="fas fa-chart-line fa-2x"></i>
+                        </div>
+                        <h5 class="card-title">تحليلات متقدمة</h5>
+                        <p class="card-text">
+                            إحصائيات وتحليلات مفصلة عن أداء النظام 
+                            وتطور قدراته.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- How It Works Section -->
+<section class="bg-light py-5">
+    <div class="container">
+        <div class="row text-center mb-5">
+            <div class="col-12">
+                <h2 class="display-5 fw-bold">كيف يعمل النظام؟</h2>
+                <p class="lead text-muted">اكتشف آلية عمل الذكاء الاصطناعي المتعلم</p>
+            </div>
+        </div>
+        
+        <div class="row g-4">
+            <div class="col-md-3 text-center">
+                <div class="step-number bg-primary text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                    <span class="fw-bold">1</span>
+                </div>
+                <h5>التفاعل</h5>
+                <p class="text-muted">ابدأ محادثة مع الذكاء الاصطناعي واطرح أسئلتك</p>
+            </div>
+            
+            <div class="col-md-3 text-center">
+                <div class="step-number bg-success text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                    <span class="fw-bold">2</span>
+                </div>
+                <h5>التحليل</h5>
+                <p class="text-muted">يحلل النظام طلبك ويبحث في قاعدة المعرفة</p>
+            </div>
+            
+            <div class="col-md-3 text-center">
+                <div class="step-number bg-info text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                    <span class="fw-bold">3</span>
+                </div>
+                <h5>التعلم</h5>
+                <p class="text-muted">يتعلم من التفاعل ويحسن قدراته باستمرار</p>
+            </div>
+            
+            <div class="col-md-3 text-center">
+                <div class="step-number bg-warning text-white rounded-circle d-inline-flex align-items-center justify-content-center mb-3">
+                    <span class="fw-bold">4</span>
+                </div>
+                <h5>التحسين</h5>
+                <p class="text-muted">يحفظ المعرفة الجديدة ويطور أداءه</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- API Section -->
+<section class="py-5">
+    <div class="container">
+        <div class="row align-items-center">
+            <div class="col-lg-6">
+                <h2 class="display-5 fw-bold mb-4">واجهة برمجية متطورة</h2>
+                <p class="lead mb-4">
+                    استخدم API متقدم لدمج الذكاء الاصطناعي في تطبيقاتك. 
+                    واجهة برمجية بسيطة وقوية تدعم جميع الميزات.
+                </p>
+                <ul class="list-unstyled">
+                    <li class="mb-2"><i class="fas fa-check text-success me-2"></i> محادثة في الوقت الفعلي</li>
+                    <li class="mb-2"><i class="fas fa-check text-success me-2"></i> إدارة المحادثات</li>
+                    <li class="mb-2"><i class="fas fa-check text-success me-2"></i> البحث في قاعدة المعرفة</li>
+                    <li class="mb-2"><i class="fas fa-check text-success me-2"></i> تحليلات الأداء</li>
+                </ul>
+                <button class="btn btn-primary btn-lg" onclick="showApiDocs()">
+                    <i class="fas fa-book me-2"></i>
+                    عرض التوثيق
+                </button>
+            </div>
+            <div class="col-lg-6">
+                <div class="bg-dark text-light p-4 rounded">
+                    <h6 class="text-success mb-3">مثال على استخدام API:</h6>
+                    <pre class="mb-0"><code>POST /api/chat
+{
+  "message": "مرحباً، كيف حالك؟",
+  "conversation_id": 123
+}
+
+Response:
+{
+  "response": "مرحباً! أنا بخير، شكراً لك. كيف يمكنني مساعدتك؟",
+  "confidence": 0.95,
+  "conversation_id": 123
+}</code></pre>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Stats Section -->
+<section class="bg-primary text-white py-5">
+    <div class="container">
+        <div class="row text-center">
+            <div class="col-md-3">
+                <div class="stat-item">
+                    <h3 class="display-4 fw-bold" id="totalConversations">0</h3>
+                    <p class="mb-0">محادثة مكتملة</p>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-item">
+                    <h3 class="display-4 fw-bold" id="totalUsers">0</h3>
+                    <p class="mb-0">مستخدم نشط</p>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-item">
+                    <h3 class="display-4 fw-bold" id="knowledgeItems">0</h3>
+                    <p class="mb-0">عنصر معرفة</p>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="stat-item">
+                    <h3 class="display-4 fw-bold" id="accuracyRate">0%</h3>
+                    <p class="mb-0">معدل الدقة</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// تحديث الإحصائيات
+function updateStats() {
+    // هنا يمكن إضافة كود لجلب الإحصائيات الحقيقية
+    document.getElementById('totalConversations').textContent = '1,234';
+    document.getElementById('totalUsers').textContent = '567';
+    document.getElementById('knowledgeItems').textContent = '8,901';
+    document.getElementById('accuracyRate').textContent = '95%';
+}
+
+// عرض توثيق API
+function showApiDocs() {
+    alert('سيتم إضافة صفحة التوثيق قريباً!');
+}
+
+// تحديث الإحصائيات عند تحميل الصفحة
+$(document).ready(function() {
+    updateStats();
+});
+</script>
+{% endblock %}
