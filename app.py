@@ -11,10 +11,10 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 import nltk
 import re
-from sentence_transformers import SentenceTransformer
+# from sentence_transformers import SentenceTransformer
 import pickle
-import redis
-from celery import Celery
+# import redis
+# from celery import Celery
 
 # تحميل البيانات المطلوبة لـ NLTK
 try:
@@ -38,15 +38,15 @@ CORS(app)
 # إعداد قاعدة البيانات
 db = SQLAlchemy(app)
 
-# إعداد Redis للذاكرة المؤقتة
-redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+# إعداد Redis للذاكرة المؤقتة (معلق مؤقتاً)
+# redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
 
-# إعداد Celery للمهام الخلفية
-app.config['CELERY_BROKER_URL'] = 'redis://localhost:6379/0'
-app.config['CELERY_RESULT_BACKEND'] = 'redis://localhost:6379/0'
+# إعداد Celery للمهام الخلفية (معلق مؤقتاً)
+# app.config['CELERY_BROKER_URL'] = 'redis://localhost:6379/0'
+# app.config['CELERY_RESULT_BACKEND'] = 'redis://localhost:6379/0'
 
-celery = Celery(app.name, broker=app.config['CELERY_BROKER_URL'])
-celery.conf.update(app.config)
+# celery = Celery(app.name, broker=app.config['CELERY_BROKER_URL'])
+# celery.conf.update(app.config)
 
 # إعداد Flask-Login
 login_manager = LoginManager()
