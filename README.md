@@ -19,8 +19,9 @@
 ### 🔧 واجهة برمجية متقدمة
 - **RESTful API**: واجهة برمجية متوافقة مع المعايير
 - **مصادقة متقدمة**: نظام مصادقة آمن باستخدام مفاتيح API
+- **إدارة مفاتيح API**: واجهة شاملة لإنشاء وإدارة مفاتيح API
 - **محدودية الطلبات**: حماية من الإفراط في الاستخدام
-- **توثيق شامل**: توثيق مفصل لجميع نقاط النهاية
+- **توثيق تفاعلي**: توثيق شامل مع أمثلة عملية
 
 ### 📊 إدارة متقدمة
 - **لوحة تحكم شاملة**: إدارة النظام والمعرفة
@@ -49,6 +50,32 @@
 - **SQLite**: قاعدة البيانات الافتراضية
 - **PostgreSQL**: دعم قواعد البيانات المتقدمة
 - **Redis**: ذاكرة مؤقتة
+
+## 🚀 التشغيل السريع
+
+### الطريقة الأسرع
+```bash
+# تشغيل مباشر
+./start.sh
+```
+
+### الطريقة اليدوية
+```bash
+# تثبيت المتطلبات
+pip3 install -r requirements.txt
+
+# تشغيل التطبيق
+python3 app.py
+```
+
+**الوصول للنظام:**
+- الرئيسية: http://localhost:5001
+- مفاتيح API: http://localhost:5001/api-keys
+- توثيق API: http://localhost:5001/api-docs
+
+**بيانات تسجيل الدخول:**
+- اسم المستخدم: `admin`
+- كلمة المرور: `admin123`
 
 ## التثبيت والإعداد
 
@@ -128,17 +155,19 @@ certbot --nginx -d your-domain.com
 ## الاستخدام
 
 ### الواجهة الأمامية
-1. افتح المتصفح وانتقل إلى `http://localhost:5000`
-2. أنشئ حساب جديد أو سجل الدخول
+1. افتح المتصفح وانتقل إلى `http://localhost:5001`
+2. أنشئ حساب جديد أو سجل الدخول (admin/admin123)
 3. ابدأ المحادثة مع الذكاء الاصطناعي
 4. استخدم لوحة الإدارة لإدارة النظام
+5. **جديد**: اذهب إلى "مفاتيح API" لإنشاء مفاتيح API
+6. **جديد**: راجع "توثيق API" للدليل الشامل
 
 ### API
 ```python
 import requests
 
 # إرسال رسالة
-response = requests.post('http://localhost:5000/api/chat', 
+response = requests.post('http://localhost:5001/api/chat', 
     json={
         'message': 'مرحباً، كيف حالك؟',
         'conversation_id': 1
@@ -149,6 +178,13 @@ response = requests.post('http://localhost:5000/api/chat',
 print(response.json())
 ```
 
+### 🔑 إدارة مفاتيح API
+1. **إنشاء مفتاح**: اذهب إلى `/api-keys` وأنشئ مفتاح جديد
+2. **تخصيص الصلاحيات**: اختر الصلاحيات المطلوبة (محادثة، بحث، معرفة، إحصائيات)
+3. **تحديد الحدود**: ضع حد للطلبات في الساعة
+4. **نسخ المفتاح**: انسخ المفتاح واحتفظ به في مكان آمن
+5. **إدارة المفاتيح**: عدّل أو احذف المفاتيح حسب الحاجة
+
 ### أمثلة على الاستخدام
 
 #### Python
@@ -156,7 +192,7 @@ print(response.json())
 import requests
 
 class AIClient:
-    def __init__(self, api_key, base_url='http://localhost:5000/api'):
+    def __init__(self, api_key, base_url='http://localhost:5001/api'):
         self.api_key = api_key
         self.base_url = base_url
         self.headers = {'X-API-Key': api_key}
@@ -184,7 +220,7 @@ print(result['response'])
 #### JavaScript
 ```javascript
 class AIClient {
-    constructor(apiKey, baseUrl = 'http://localhost:5000/api') {
+    constructor(apiKey, baseUrl = 'http://localhost:5001/api') {
         this.apiKey = apiKey;
         this.baseUrl = baseUrl;
     }
@@ -215,13 +251,13 @@ client.chat('مرحباً!').then(result => {
 #### cURL
 ```bash
 # إرسال رسالة
-curl -X POST http://localhost:5000/api/chat \
+curl -X POST http://localhost:5001/api/chat \
   -H "Content-Type: application/json" \
   -H "X-API-Key: your-api-key" \
   -d '{"message": "مرحباً!"}'
 
 # البحث في قاعدة المعرفة
-curl -X GET "http://localhost:5000/api/search?q=الذكاء الاصطناعي" \
+curl -X GET "http://localhost:5001/api/search?q=الذكاء الاصطناعي" \
   -H "X-API-Key: your-api-key"
 ```
 
@@ -247,9 +283,14 @@ curl -X GET "http://localhost:5000/api/search?q=الذكاء الاصطناعي"
 - `POST /api/train` - تدريب النموذج
 
 #### مفاتيح API
-- `GET /api/api-keys` - الحصول على مفاتيح API
+- `GET /api/api-keys` - الحصول على مفاتيح API الخاصة بك
 - `POST /api/api-keys` - إنشاء مفتاح API جديد
+- `PUT /api/api-keys` - تحديث مفتاح API موجود
 - `DELETE /api/api-keys` - حذف مفتاح API
+
+#### صفحات الواجهة
+- `/api-keys` - صفحة إدارة مفاتيح API
+- `/api-docs` - صفحة توثيق API التفاعلي
 
 ### رموز الحالة
 - `200` - نجح الطلب

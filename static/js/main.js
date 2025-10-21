@@ -466,6 +466,27 @@ function toggleTheme() {
     showAlert(`تم التبديل إلى الوضع ${newTheme === 'dark' ? 'الداكن' : 'الفاتح'}`, 'info');
 }
 
+// API Key management functions
+function copyApiKey(apiKey, elementId) {
+    navigator.clipboard.writeText(apiKey).then(() => {
+        const element = document.getElementById(elementId);
+        if (element) {
+            element.classList.add('copied');
+            setTimeout(() => {
+                element.classList.remove('copied');
+            }, 2000);
+        }
+        showAlert('تم نسخ مفتاح API', 'success');
+    }).catch(err => {
+        console.error('Failed to copy: ', err);
+        showAlert('فشل في نسخ المفتاح', 'error');
+    });
+}
+
+function showApiDocs() {
+    window.location.href = '/api-docs';
+}
+
 // Export functions for global use
 window.AIApp = {
     showLoginModal,
@@ -475,5 +496,7 @@ window.AIApp = {
     showLoading,
     hideLoading,
     apiCall,
-    toggleTheme
+    toggleTheme,
+    copyApiKey,
+    showApiDocs
 };

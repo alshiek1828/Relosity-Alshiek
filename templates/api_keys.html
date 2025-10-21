@@ -1,0 +1,820 @@
+{% extends "base.html" %}
+
+{% block title %}إدارة مفاتيح API - الذكاء الاصطناعي المتعلم{% endblock %}
+
+{% block extra_css %}
+<style>
+.api-keys-container {
+    min-height: calc(100vh - 200px);
+}
+
+.api-key-card {
+    background: white;
+    border-radius: 15px;
+    padding: 25px;
+    margin-bottom: 20px;
+    box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+    border-left: 4px solid #3498db;
+    transition: all 0.3s ease;
+}
+
+.api-key-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 25px rgba(0,0,0,0.15);
+}
+
+.api-key-header {
+    display: flex;
+    justify-content: between;
+    align-items: center;
+    margin-bottom: 15px;
+}
+
+.api-key-name {
+    font-size: 1.2rem;
+    font-weight: bold;
+    color: #2c3e50;
+    margin: 0;
+}
+
+.api-key-value {
+    background: #f8f9fa;
+    border: 2px solid #e9ecef;
+    border-radius: 8px;
+    padding: 12px;
+    font-family: 'Courier New', monospace;
+    font-size: 0.9rem;
+    word-break: break-all;
+    margin: 10px 0;
+    position: relative;
+}
+
+.api-key-value.copied {
+    border-color: #28a745;
+    background-color: #d4edda;
+}
+
+.copy-btn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    background: #3498db;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: all 0.3s ease;
+}
+
+.copy-btn:hover {
+    background: #2980b9;
+}
+
+.api-key-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 15px;
+    margin-top: 15px;
+}
+
+.meta-item {
+    display: flex;
+    flex-direction: column;
+}
+
+.meta-label {
+    font-size: 0.8rem;
+    color: #7f8c8d;
+    margin-bottom: 5px;
+    font-weight: 500;
+}
+
+.meta-value {
+    font-weight: bold;
+    color: #2c3e50;
+}
+
+.permissions-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 10px;
+}
+
+.permission-badge {
+    background: #e3f2fd;
+    color: #1976d2;
+    padding: 4px 8px;
+    border-radius: 12px;
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.status-badge {
+    padding: 4px 12px;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.status-active {
+    background: #d4edda;
+    color: #155724;
+}
+
+.status-inactive {
+    background: #f8d7da;
+    color: #721c24;
+}
+
+.status-expired {
+    background: #fff3cd;
+    color: #856404;
+}
+
+.create-key-section {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border-radius: 15px;
+    padding: 30px;
+    margin-bottom: 30px;
+    text-align: center;
+}
+
+.create-key-section h3 {
+    margin-bottom: 15px;
+}
+
+.create-key-section p {
+    margin-bottom: 25px;
+    opacity: 0.9;
+}
+
+.empty-state {
+    text-align: center;
+    padding: 60px 20px;
+    color: #7f8c8d;
+}
+
+.empty-state i {
+    font-size: 4rem;
+    margin-bottom: 20px;
+    color: #bdc3c7;
+}
+
+.stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 20px;
+    margin-bottom: 30px;
+}
+
+.stat-card {
+    background: white;
+    border-radius: 10px;
+    padding: 20px;
+    text-align: center;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+
+.stat-number {
+    font-size: 2rem;
+    font-weight: bold;
+    color: #3498db;
+    margin-bottom: 5px;
+}
+
+.stat-label {
+    color: #7f8c8d;
+    font-size: 0.9rem;
+}
+
+.loading-spinner {
+    display: none;
+    text-align: center;
+    padding: 40px;
+}
+
+.spinner-border {
+    width: 3rem;
+    height: 3rem;
+    color: #3498db;
+}
+
+.api-docs-section {
+    background: #f8f9fa;
+    border-radius: 10px;
+    padding: 25px;
+    margin-top: 30px;
+}
+
+.code-block {
+    background: #2d3748;
+    color: #e2e8f0;
+    padding: 20px;
+    border-radius: 8px;
+    font-family: 'Courier New', monospace;
+    font-size: 0.9rem;
+    overflow-x: auto;
+    margin: 15px 0;
+}
+
+.code-block .comment {
+    color: #68d391;
+}
+
+.code-block .string {
+    color: #fbb6ce;
+}
+
+.code-block .number {
+    color: #f6ad55;
+}
+
+.btn-custom {
+    border-radius: 25px;
+    padding: 10px 25px;
+    font-weight: 500;
+    transition: all 0.3s ease;
+}
+
+.btn-custom:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+}
+
+.modal-content {
+    border-radius: 15px;
+    border: none;
+}
+
+.modal-header {
+    background: #f8f9fa;
+    border-bottom: 1px solid #e9ecef;
+    border-radius: 15px 15px 0 0;
+}
+
+.form-control:focus {
+    border-color: #3498db;
+    box-shadow: 0 0 0 0.2rem rgba(52, 152, 219, 0.25);
+}
+
+.form-select:focus {
+    border-color: #3498db;
+    box-shadow: 0 0 0 0.2rem rgba(52, 152, 219, 0.25);
+}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4">
+    <div class="api-keys-container">
+        <!-- Header -->
+        <div class="row mb-4">
+            <div class="col-12">
+                <h1 class="display-4 fw-bold text-primary">
+                    <i class="fas fa-key me-3"></i>
+                    إدارة مفاتيح API
+                </h1>
+                <p class="lead text-muted">أنشئ وادير مفاتيح API لتطبيقاتك</p>
+            </div>
+        </div>
+
+        <!-- Statistics -->
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-number" id="totalKeys">0</div>
+                <div class="stat-label">إجمالي المفاتيح</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-number" id="activeKeys">0</div>
+                <div class="stat-label">مفاتيح نشطة</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-number" id="totalUsage">0</div>
+                <div class="stat-label">إجمالي الاستخدام</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-number" id="expiredKeys">0</div>
+                <div class="stat-label">مفاتيح منتهية</div>
+            </div>
+        </div>
+
+        <!-- Create New Key Section -->
+        <div class="create-key-section">
+            <h3><i class="fas fa-plus-circle me-2"></i>إنشاء مفتاح API جديد</h3>
+            <p>أنشئ مفتاح API جديد لدمج الذكاء الاصطناعي في تطبيقاتك</p>
+            <button class="btn btn-light btn-lg btn-custom" onclick="showCreateKeyModal()">
+                <i class="fas fa-key me-2"></i>
+                إنشاء مفتاح جديد
+            </button>
+        </div>
+
+        <!-- API Keys List -->
+        <div class="row">
+            <div class="col-12">
+                <div class="d-flex justify-content-between align-items-center mb-4">
+                    <h4><i class="fas fa-list me-2"></i>مفاتيح API الخاصة بي</h4>
+                    <button class="btn btn-outline-primary" onclick="refreshKeys()">
+                        <i class="fas fa-sync-alt me-2"></i>تحديث
+                    </button>
+                </div>
+
+                <div id="apiKeysList">
+                    <div class="loading-spinner" id="keysLoading">
+                        <div class="spinner-border" role="status">
+                            <span class="visually-hidden">جاري التحميل...</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- API Documentation -->
+        <div class="api-docs-section">
+            <h4><i class="fas fa-book me-2"></i>كيفية استخدام API</h4>
+            <p class="text-muted mb-4">استخدم مفتاح API الخاص بك لإرسال الطلبات إلى نظام الذكاء الاصطناعي</p>
+            
+            <h6>مثال على استخدام API:</h6>
+            <div class="code-block">
+<span class="comment"># إرسال رسالة للذكاء الاصطناعي</span>
+curl -X POST "{{ request.url_root }}api/chat" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: YOUR_API_KEY_HERE" \
+  -d '{
+    "message": "مرحباً، كيف حالك؟",
+    "conversation_id": 123
+  }'
+
+<span class="comment"># الاستجابة</span>
+{
+  <span class="string">"response"</span>: <span class="string">"مرحباً! أنا بخير، شكراً لك. كيف يمكنني مساعدتك؟"</span>,
+  <span class="string">"confidence"</span>: <span class="number">0.95</span>,
+  <span class="string">"conversation_id"</span>: <span class="number">123</span>,
+  <span class="string">"processing_time"</span>: <span class="number">120.5</span>
+}
+            </div>
+
+            <h6>المعاملات المطلوبة:</h6>
+            <ul class="list-unstyled">
+                <li><strong>X-API-Key:</strong> مفتاح API الخاص بك (في header)</li>
+                <li><strong>message:</strong> الرسالة التي تريد إرسالها</li>
+                <li><strong>conversation_id:</strong> معرف المحادثة (اختياري)</li>
+            </ul>
+        </div>
+    </div>
+</div>
+
+<!-- Create API Key Modal -->
+<div class="modal fade" id="createKeyModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">إنشاء مفتاح API جديد</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <form id="createKeyForm">
+                    <div class="mb-3">
+                        <label for="keyName" class="form-label">اسم المفتاح</label>
+                        <input type="text" class="form-control" id="keyName" placeholder="مثال: تطبيق الموبايل" required>
+                        <div class="form-text">اختر اسماً وصفياً للمفتاح لسهولة التعرف عليه</div>
+                    </div>
+                    
+                    <div class="mb-3">
+                        <label for="permissions" class="form-label">الصلاحيات</label>
+                        <div class="row">
+                            <div class="col-md-6">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="permChat" value="chat" checked>
+                                    <label class="form-check-label" for="permChat">المحادثة</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="permSearch" value="search" checked>
+                                    <label class="form-check-label" for="permSearch">البحث</label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="permKnowledge" value="knowledge">
+                                    <label class="form-check-label" for="permKnowledge">إدارة المعرفة</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="permStats" value="stats">
+                                    <label class="form-check-label" for="permStats">الإحصائيات</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="mb-3">
+                        <label for="rateLimit" class="form-label">حد الطلبات في الساعة</label>
+                        <input type="number" class="form-control" id="rateLimit" value="1000" min="100" max="10000">
+                        <div class="form-text">عدد الطلبات المسموح بها في الساعة الواحدة</div>
+                    </div>
+                    
+                    <div class="mb-3">
+                        <label for="expiresDays" class="form-label">مدة الصلاحية (بالأيام)</label>
+                        <select class="form-select" id="expiresDays">
+                            <option value="30">30 يوم</option>
+                            <option value="90">90 يوم</option>
+                            <option value="180">6 أشهر</option>
+                            <option value="365" selected>سنة واحدة</option>
+                            <option value="0">بدون انتهاء</option>
+                        </select>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">إلغاء</button>
+                <button type="button" class="btn btn-primary" onclick="createApiKey()">إنشاء المفتاح</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Edit API Key Modal -->
+<div class="modal fade" id="editKeyModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">تعديل مفتاح API</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <form id="editKeyForm">
+                    <input type="hidden" id="editKeyId">
+                    <div class="mb-3">
+                        <label for="editKeyName" class="form-label">اسم المفتاح</label>
+                        <input type="text" class="form-control" id="editKeyName" required>
+                    </div>
+                    
+                    <div class="mb-3">
+                        <label for="editPermissions" class="form-label">الصلاحيات</label>
+                        <div class="row">
+                            <div class="col-md-6">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="editPermChat" value="chat">
+                                    <label class="form-check-label" for="editPermChat">المحادثة</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="editPermSearch" value="search">
+                                    <label class="form-check-label" for="editPermSearch">البحث</label>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="editPermKnowledge" value="knowledge">
+                                    <label class="form-check-label" for="editPermKnowledge">إدارة المعرفة</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="editPermStats" value="stats">
+                                    <label class="form-check-label" for="editPermStats">الإحصائيات</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="mb-3">
+                        <label for="editRateLimit" class="form-label">حد الطلبات في الساعة</label>
+                        <input type="number" class="form-control" id="editRateLimit" min="100" max="10000">
+                    </div>
+                    
+                    <div class="mb-3">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="editIsActive">
+                            <label class="form-check-label" for="editIsActive">المفتاح نشط</label>
+                        </div>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">إلغاء</button>
+                <button type="button" class="btn btn-primary" onclick="updateApiKey()">حفظ التغييرات</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let apiKeysData = [];
+
+// تحميل مفاتيح API
+function loadApiKeys() {
+    document.getElementById('keysLoading').style.display = 'block';
+    
+    fetch('/api/api-keys')
+        .then(response => response.json())
+        .then(data => {
+            apiKeysData = data;
+            displayApiKeys(data);
+            updateStats(data);
+            document.getElementById('keysLoading').style.display = 'none';
+        })
+        .catch(error => {
+            console.error('Error loading API keys:', error);
+            document.getElementById('keysLoading').style.display = 'none';
+            showError('حدث خطأ في تحميل مفاتيح API');
+        });
+}
+
+// عرض مفاتيح API
+function displayApiKeys(keys) {
+    const container = document.getElementById('apiKeysList');
+    
+    if (keys.length === 0) {
+        container.innerHTML = `
+            <div class="empty-state">
+                <i class="fas fa-key fa-4x"></i>
+                <h5>لا توجد مفاتيح API</h5>
+                <p>ابدأ بإنشاء مفتاح API جديد لاستخدام النظام</p>
+            </div>
+        `;
+        return;
+    }
+    
+    container.innerHTML = keys.map(key => `
+        <div class="api-key-card">
+            <div class="api-key-header">
+                <h5 class="api-key-name">${key.key_name}</h5>
+                <span class="status-badge ${getStatusClass(key)}">${getStatusText(key)}</span>
+            </div>
+            
+            <div class="api-key-value" id="key-${key.id}">
+                ${key.full_api_key || key.api_key}
+                <button class="copy-btn" onclick="copyApiKey('${key.full_api_key || key.api_key}', 'key-${key.id}')">
+                    <i class="fas fa-copy"></i>
+                </button>
+            </div>
+            
+            <div class="api-key-meta">
+                <div class="meta-item">
+                    <div class="meta-label">الاستخدام</div>
+                    <div class="meta-value">${key.usage_count} طلب</div>
+                </div>
+                <div class="meta-item">
+                    <div class="meta-label">حد الطلبات</div>
+                    <div class="meta-value">${key.rate_limit}/ساعة</div>
+                </div>
+                <div class="meta-item">
+                    <div class="meta-label">آخر استخدام</div>
+                    <div class="meta-value">${key.last_used ? new Date(key.last_used).toLocaleDateString('ar') : 'لم يتم الاستخدام'}</div>
+                </div>
+                <div class="meta-item">
+                    <div class="meta-label">تاريخ الإنشاء</div>
+                    <div class="meta-value">${new Date(key.created_at).toLocaleDateString('ar')}</div>
+                </div>
+                <div class="meta-item">
+                    <div class="meta-label">انتهاء الصلاحية</div>
+                    <div class="meta-value">${key.expires_at ? new Date(key.expires_at).toLocaleDateString('ar') : 'بدون انتهاء'}</div>
+                </div>
+            </div>
+            
+            <div class="permissions-list">
+                ${key.permissions.map(perm => `<span class="permission-badge">${getPermissionText(perm)}</span>`).join('')}
+            </div>
+            
+            <div class="mt-3">
+                <button class="btn btn-sm btn-outline-primary me-2" onclick="editApiKey(${key.id})">
+                    <i class="fas fa-edit me-1"></i>تعديل
+                </button>
+                <button class="btn btn-sm btn-outline-danger" onclick="deleteApiKey(${key.id})">
+                    <i class="fas fa-trash me-1"></i>حذف
+                </button>
+            </div>
+        </div>
+    `).join('');
+}
+
+// تحديث الإحصائيات
+function updateStats(keys) {
+    const totalKeys = keys.length;
+    const activeKeys = keys.filter(k => k.is_active).length;
+    const totalUsage = keys.reduce((sum, k) => sum + k.usage_count, 0);
+    const expiredKeys = keys.filter(k => k.expires_at && new Date(k.expires_at) < new Date()).length;
+    
+    document.getElementById('totalKeys').textContent = totalKeys;
+    document.getElementById('activeKeys').textContent = activeKeys;
+    document.getElementById('totalUsage').textContent = totalUsage;
+    document.getElementById('expiredKeys').textContent = expiredKeys;
+}
+
+// الحصول على فئة الحالة
+function getStatusClass(key) {
+    if (!key.is_active) return 'status-inactive';
+    if (key.expires_at && new Date(key.expires_at) < new Date()) return 'status-expired';
+    return 'status-active';
+}
+
+// الحصول على نص الحالة
+function getStatusText(key) {
+    if (!key.is_active) return 'غير نشط';
+    if (key.expires_at && new Date(key.expires_at) < new Date()) return 'منتهي الصلاحية';
+    return 'نشط';
+}
+
+// الحصول على نص الصلاحية
+function getPermissionText(perm) {
+    const permissions = {
+        'chat': 'المحادثة',
+        'search': 'البحث',
+        'knowledge': 'المعرفة',
+        'stats': 'الإحصائيات'
+    };
+    return permissions[perm] || perm;
+}
+
+// نسخ مفتاح API
+function copyApiKey(apiKey, elementId) {
+    navigator.clipboard.writeText(apiKey).then(() => {
+        const element = document.getElementById(elementId);
+        element.classList.add('copied');
+        setTimeout(() => {
+            element.classList.remove('copied');
+        }, 2000);
+        showSuccess('تم نسخ مفتاح API');
+    }).catch(err => {
+        console.error('Failed to copy: ', err);
+        showError('فشل في نسخ المفتاح');
+    });
+}
+
+// إظهار نموذج إنشاء مفتاح
+function showCreateKeyModal() {
+    document.getElementById('createKeyForm').reset();
+    new bootstrap.Modal(document.getElementById('createKeyModal')).show();
+}
+
+// إنشاء مفتاح API جديد
+function createApiKey() {
+    const keyName = document.getElementById('keyName').value;
+    const rateLimit = parseInt(document.getElementById('rateLimit').value);
+    const expiresDays = parseInt(document.getElementById('expiresDays').value);
+    
+    // جمع الصلاحيات المحددة
+    const permissions = [];
+    if (document.getElementById('permChat').checked) permissions.push('chat');
+    if (document.getElementById('permSearch').checked) permissions.push('search');
+    if (document.getElementById('permKnowledge').checked) permissions.push('knowledge');
+    if (document.getElementById('permStats').checked) permissions.push('stats');
+    
+    if (!keyName) {
+        showError('يرجى إدخال اسم المفتاح');
+        return;
+    }
+    
+    if (permissions.length === 0) {
+        showError('يرجى تحديد صلاحية واحدة على الأقل');
+        return;
+    }
+    
+    fetch('/api/api-keys', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            key_name: keyName,
+            permissions: permissions,
+            rate_limit: rateLimit,
+            expires_days: expiresDays
+        })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.status === 'success') {
+            bootstrap.Modal.getInstance(document.getElementById('createKeyModal')).hide();
+            loadApiKeys();
+            showSuccess('تم إنشاء مفتاح API بنجاح');
+        } else {
+            showError(data.error || 'حدث خطأ في إنشاء المفتاح');
+        }
+    })
+    .catch(error => {
+        console.error('Error creating API key:', error);
+        showError('حدث خطأ في إنشاء المفتاح');
+    });
+}
+
+// تعديل مفتاح API
+function editApiKey(keyId) {
+    const key = apiKeysData.find(k => k.id === keyId);
+    if (!key) return;
+    
+    document.getElementById('editKeyId').value = key.id;
+    document.getElementById('editKeyName').value = key.key_name;
+    document.getElementById('editRateLimit').value = key.rate_limit;
+    document.getElementById('editIsActive').checked = key.is_active;
+    
+    // تحديد الصلاحيات
+    const permissions = key.permissions || [];
+    document.getElementById('editPermChat').checked = permissions.includes('chat');
+    document.getElementById('editPermSearch').checked = permissions.includes('search');
+    document.getElementById('editPermKnowledge').checked = permissions.includes('knowledge');
+    document.getElementById('editPermStats').checked = permissions.includes('stats');
+    
+    new bootstrap.Modal(document.getElementById('editKeyModal')).show();
+}
+
+// تحديث مفتاح API
+function updateApiKey() {
+    const keyId = document.getElementById('editKeyId').value;
+    const keyName = document.getElementById('editKeyName').value;
+    const rateLimit = parseInt(document.getElementById('editRateLimit').value);
+    const isActive = document.getElementById('editIsActive').checked;
+    
+    // جمع الصلاحيات المحددة
+    const permissions = [];
+    if (document.getElementById('editPermChat').checked) permissions.push('chat');
+    if (document.getElementById('editPermSearch').checked) permissions.push('search');
+    if (document.getElementById('editPermKnowledge').checked) permissions.push('knowledge');
+    if (document.getElementById('editPermStats').checked) permissions.push('stats');
+    
+    if (!keyName) {
+        showError('يرجى إدخال اسم المفتاح');
+        return;
+    }
+    
+    if (permissions.length === 0) {
+        showError('يرجى تحديد صلاحية واحدة على الأقل');
+        return;
+    }
+    
+    fetch('/api/api-keys', {
+        method: 'PUT',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            key_id: parseInt(keyId),
+            key_name: keyName,
+            permissions: permissions,
+            rate_limit: rateLimit,
+            is_active: isActive
+        })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.status === 'success') {
+            bootstrap.Modal.getInstance(document.getElementById('editKeyModal')).hide();
+            loadApiKeys();
+            showSuccess('تم تحديث مفتاح API بنجاح');
+        } else {
+            showError(data.error || 'حدث خطأ في تحديث المفتاح');
+        }
+    })
+    .catch(error => {
+        console.error('Error updating API key:', error);
+        showError('حدث خطأ في تحديث المفتاح');
+    });
+}
+
+// حذف مفتاح API
+function deleteApiKey(keyId) {
+    if (confirm('هل أنت متأكد من حذف هذا المفتاح؟ لا يمكن التراجع عن هذا الإجراء.')) {
+        fetch(`/api/api-keys?key_id=${keyId}`, {
+            method: 'DELETE'
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.status === 'success') {
+                loadApiKeys();
+                showSuccess('تم حذف مفتاح API بنجاح');
+            } else {
+                showError(data.error || 'حدث خطأ في حذف المفتاح');
+            }
+        })
+        .catch(error => {
+            console.error('Error deleting API key:', error);
+            showError('حدث خطأ في حذف المفتاح');
+        });
+    }
+}
+
+// تحديث المفاتيح
+function refreshKeys() {
+    loadApiKeys();
+}
+
+// إظهار رسالة نجاح
+function showSuccess(message) {
+    // يمكن إضافة مكتبة تنبيهات هنا
+    alert(message);
+}
+
+// إظهار رسالة خطأ
+function showError(message) {
+    // يمكن إضافة مكتبة تنبيهات هنا
+    alert(message);
+}
+
+// تحميل البيانات عند تحميل الصفحة
+$(document).ready(function() {
+    loadApiKeys();
+});
+</script>
+{% endblock %}
