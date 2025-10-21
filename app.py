@@ -95,11 +95,43 @@ class LearningData(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     quality_score = db.Column(db.Float, default=0.0)
 
+class APIKey(db.Model):
+    """نموذج مفاتيح API"""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    key_name = db.Column(db.String(100), nullable=False)
+    api_key = db.Column(db.String(64), unique=True, nullable=False)
+    is_active = db.Column(db.Boolean, default=True)
+    permissions = db.Column(db.Text, nullable=True)  # JSON array of permissions
+    rate_limit = db.Column(db.Integer, default=1000)  # requests per hour
+    usage_count = db.Column(db.Integer, default=0)
+    last_used = db.Column(db.DateTime, nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    def set_permissions(self, permissions):
+        """تعيين الصلاحيات"""
+        self.permissions = json.dumps(permissions)
+    
+    def get_permissions(self):
+        """الحصول على الصلاحيات"""
+        if self.permissions:
+            return json.loads(self.permissions)
+        return []
+    
+    def is_valid(self):
+        """التحقق من صحة المفتاح"""
+        if not self.is_active:
+            return False
+        if self.expires_at and self.expires_at < datetime.utcnow():
+            return False
+        return True
+
 # نظام الذكاء الاصطناعي
 class AILearningSystem:
     def __init__(self):
         self.vectorizer = TfidfVectorizer(max_features=1000, stop_words='english')
-        self.sentence_model = SentenceTransformer('all-MiniLM-L6-v2')
+        # self.sentence_model = SentenceTransformer('all-MiniLM-L6-v2')  # معلق مؤقتاً
         self.knowledge_vectors = None
         self.knowledge_texts = []
         self.load_knowledge_base()
@@ -230,8 +262,15 @@ class AILearningSystem:
         # إعادة تحميل قاعدة المعرفة
         self.load_knowledge_base()
 
-# تهيئة نظام الذكاء الاصطناعي
-ai_system = AILearningSystem()
+# تهيئة نظام الذكاء الاصطناعي (سيتم إنشاؤه داخل سياق التطبيق)
+ai_system = None
+
+def init_ai_system():
+    """تهيئة نظام الذكاء الاصطناعي"""
+    global ai_system
+    if ai_system is None:
+        ai_system = AILearningSystem()
+    return ai_system
 
 @login_manager.user_loader
 def load_user(user_id):
@@ -271,6 +310,7 @@ def chat_api():
         messages = Message.query.filter_by(conversation_id=conversation_id).order_by(Message.created_at.desc()).limit(10).all()
         conversation_history = [{'content': msg.content, 'is_user': msg.is_user} for msg in reversed(messages)]
     
+    ai_system = init_ai_system()
     ai_response, confidence = ai_system.generate_response(user_input, conversation_history)
     
     # حفظ الرسالة في قاعدة البيانات
@@ -359,6 +399,7 @@ def learn_from_feedback():
     ai_response = data.get('ai_response')
     feedback_score = data.get('feedback_score', 0.5)
     
+    ai_system = init_ai_system()
     ai_system.learn_from_interaction(user_input, ai_response, feedback_score)
     
     return jsonify({'status': 'success'})
@@ -394,9 +435,121 @@ def manage_knowledge():
         db.session.commit()
         
         # إعادة تحميل قاعدة المعرفة
+        ai_system = init_ai_system()
         ai_system.load_knowledge_base()
         
         return jsonify({'status': 'success', 'id': knowledge_item.id})
+
+# API لإدارة مفاتيح API
+@app.route('/api/api-keys', methods=['GET', 'POST', 'PUT', 'DELETE'])
+@login_required
+def manage_api_keys():
+    """إدارة مفاتيح API للمستخدم"""
+    if request.method == 'GET':
+        # الحصول على مفاتيح API للمستخدم الحالي
+        api_keys = APIKey.query.filter_by(user_id=current_user.id).all()
+        return jsonify([{
+            'id': key.id,
+            'key_name': key.key_name,
+            'api_key': key.api_key[:8] + '...' if key.api_key else None,
+            'full_api_key': key.api_key,  # فقط للعرض الأولي
+            'is_active': key.is_active,
+            'permissions': json.loads(key.permissions) if key.permissions else [],
+            'rate_limit': key.rate_limit,
+            'usage_count': key.usage_count,
+            'last_used': key.last_used.isoformat() if key.last_used else None,
+            'expires_at': key.expires_at.isoformat() if key.expires_at else None,
+            'created_at': key.created_at.isoformat()
+        } for key in api_keys])
+    
+    elif request.method == 'POST':
+        # إنشاء مفتاح API جديد
+        data = request.get_json()
+        key_name = data.get('key_name', 'API Key')
+        permissions = data.get('permissions', ['chat', 'search'])
+        rate_limit = data.get('rate_limit', 1000)
+        expires_days = data.get('expires_days', 365)
+        
+        # توليد مفتاح API آمن
+        import secrets
+        api_key = secrets.token_urlsafe(32)
+        
+        # حساب تاريخ الانتهاء
+        from datetime import timedelta
+        expires_at = datetime.utcnow() + timedelta(days=expires_days)
+        
+        new_key = APIKey(
+            user_id=current_user.id,
+            key_name=key_name,
+            api_key=api_key,
+            permissions=json.dumps(permissions),
+            rate_limit=rate_limit,
+            expires_at=expires_at
+        )
+        
+        db.session.add(new_key)
+        db.session.commit()
+        
+        return jsonify({
+            'status': 'success',
+            'api_key': api_key,
+            'key_id': new_key.id
+        })
+    
+    elif request.method == 'PUT':
+        # تحديث مفتاح API
+        data = request.get_json()
+        key_id = data.get('key_id')
+        
+        if not key_id:
+            return jsonify({'error': 'معرف المفتاح مطلوب'}), 400
+        
+        api_key = APIKey.query.filter_by(id=key_id, user_id=current_user.id).first()
+        if not api_key:
+            return jsonify({'error': 'المفتاح غير موجود'}), 404
+        
+        # تحديث البيانات
+        if 'key_name' in data:
+            api_key.key_name = data['key_name']
+        if 'permissions' in data:
+            api_key.permissions = json.dumps(data['permissions'])
+        if 'rate_limit' in data:
+            api_key.rate_limit = data['rate_limit']
+        if 'is_active' in data:
+            api_key.is_active = data['is_active']
+        
+        db.session.commit()
+        
+        return jsonify({'status': 'success'})
+    
+    elif request.method == 'DELETE':
+        # حذف مفتاح API
+        key_id = request.args.get('key_id')
+        
+        if not key_id:
+            return jsonify({'error': 'معرف المفتاح مطلوب'}), 400
+        
+        api_key = APIKey.query.filter_by(id=key_id, user_id=current_user.id).first()
+        if not api_key:
+            return jsonify({'error': 'المفتاح غير موجود'}), 404
+        
+        db.session.delete(api_key)
+        db.session.commit()
+        
+        return jsonify({'status': 'success'})
+
+# صفحة إدارة مفاتيح API
+@app.route('/api-keys')
+@login_required
+def api_keys_page():
+    """صفحة إدارة مفاتيح API"""
+    return render_template('api_keys.html')
+
+# صفحة توثيق API
+@app.route('/api-docs')
+def api_docs():
+    """صفحة توثيق API"""
+    return render_template('api_docs.html')
 
 # API للبحث في قاعدة المعرفة
 @app.route('/api/search')
@@ -406,6 +559,7 @@ def search_knowledge():
     if not query:
         return jsonify({'error': 'استعلام البحث فارغ'}), 400
     
+    ai_system = init_ai_system()
     results = ai_system.find_similar_knowledge(query)
     
     return jsonify([{
@@ -472,28 +626,28 @@ def get_user():
         'is_admin': current_user.is_admin
     })
 
-# مهام Celery للتعلم الخلفي
-@celery.task
-def process_learning_data():
-    """معالجة بيانات التعلم في الخلفية"""
-    learning_data = LearningData.query.filter_by(quality_score=0.0).all()
-    
-    for data in learning_data:
-        # تحليل جودة البيانات
-        quality_score = ai_system.analyze_quality(data.input_text, data.output_text)
-        data.quality_score = quality_score
-        
-        # إذا كانت الجودة عالية، إضافتها لقاعدة المعرفة
-        if quality_score > 0.7:
-            knowledge_item = KnowledgeBase(
-                question=data.input_text,
-                answer=data.output_text,
-                confidence_score=quality_score
-            )
-            db.session.add(knowledge_item)
-    
-    db.session.commit()
-    ai_system.load_knowledge_base()
+# مهام Celery للتعلم الخلفي (معلق مؤقتاً)
+# @celery.task
+# def process_learning_data():
+#     """معالجة بيانات التعلم في الخلفية"""
+#     learning_data = LearningData.query.filter_by(quality_score=0.0).all()
+#     
+#     for data in learning_data:
+#         # تحليل جودة البيانات
+#         quality_score = ai_system.analyze_quality(data.input_text, data.output_text)
+#         data.quality_score = quality_score
+#         
+#         # إذا كانت الجودة عالية، إضافتها لقاعدة المعرفة
+#         if quality_score > 0.7:
+#             knowledge_item = KnowledgeBase(
+#                 question=data.input_text,
+#                 answer=data.output_text,
+#                 confidence_score=quality_score
+#             )
+#             db.session.add(knowledge_item)
+#     
+#     db.session.commit()
+#     ai_system.load_knowledge_base()
 
 # إضافة دالة تحليل الجودة لنظام الذكاء الاصطناعي
 def analyze_quality(self, input_text, output_text):
@@ -529,5 +683,16 @@ if __name__ == '__main__':
             )
             db.session.add(admin_user)
             db.session.commit()
+            
+            # إنشاء مفتاح API افتراضي للمدير
+            default_api_key = APIKey(
+                user_id=admin_user.id,
+                key_name='Default Admin Key',
+                api_key='admin_default_key_123456789',
+                permissions=json.dumps(['chat', 'search', 'knowledge', 'stats']),
+                rate_limit=10000
+            )
+            db.session.add(default_api_key)
+            db.session.commit()
     
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(debug=True, host='0.0.0.0', port=5001)

@@ -42,6 +42,18 @@
                             المحادثة
                         </a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{{ url_for('api_keys_page') }}">
+                            <i class="fas fa-key me-1"></i>
+                            مفاتيح API
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{{ url_for('api_docs') }}">
+                            <i class="fas fa-book me-1"></i>
+                            توثيق API
+                        </a>
+                    </li>
                     {% if current_user.is_admin %}
                     <li class="nav-item">
                         <a class="nav-link" href="{{ url_for('admin') }}">
